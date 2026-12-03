@@ -13,7 +13,7 @@ async-trait = "0.1.92"
 base64 = "0.23.1"
 ed25519-dalek = { version = "3.0.0", features = ["pem"] }
 hickory-resolver = "0.26.4"
-pkcs8 = { version = "0.10.2", features = ["pem"] }
+pkcs8 = { version = "0.11.0", features = ["pem"] }
 psl = "2.1.269"
 rand = "0.10.4"
 rsa = { version = "0.10.0", features = ["pkcs1v15"] }
