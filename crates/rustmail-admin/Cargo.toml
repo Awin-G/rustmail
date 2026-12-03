@@ -10,7 +10,7 @@ description = "管理 API 的真实后端：auth 用户、别名、spool 队列�
 
 [dependencies]
 async-trait = "0.1"
-rand = "0.8.5"
+rand = "0.10.4"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 rustmail-auth = { workspace = true }
 rustmail-core = { workspace = true }
