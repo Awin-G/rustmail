@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 128 128" role="img" aria-label="rustmail">
+  <title>rustmail</title>
+  <!-- 透明背景：用于浏览器标签页 / 面板 favicon（16–32px 下用实心块保证可辨识） -->
+  <path d="M64 12 L108 37 L108 91 L64 116 L20 91 L20 37 Z"
+        fill="#DA4B2B"/>
+  <rect x="40" y="48" width="48" height="33" rx="5" fill="#FFFFFF"/>
+  <path d="M43.5 51.5 L64 69 L84.5 51.5"
+        fill="none" stroke="#DA4B2B" stroke-width="7"
+        stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

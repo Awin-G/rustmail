@@ -1,0 +1,37 @@
+[package]
+name = "rustmail-smtp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "SMTP 协议层、投递管线与出站队列"
+publish = false
+
+[dependencies]
+async-trait = "0.1.92"
+base64 = "0.23.1"
+bytes = "1.12.2"
+hickory-resolver = "0.26.4"
+rustls = "0.23.46"
+rustls-native-certs = "0.8.5"
+rustmail-core = { workspace = true }
+rustmail-filters = { workspace = true }
+rustmail-mailauth = { workspace = true }
+rustmail-store = { workspace = true }
+serde_json = "1.0.154"
+thiserror = "2"
+time = "0.3.55"
+tokio = { version = "1.54.1", features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
+tokio-rustls = "0.26.6"
+tracing = "0.1.44"
+
+[dev-dependencies]
+rcgen = "0.14.10"
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+# 日志字段断言：用 JSON fmt layer 捕获真实生产格式的日志行（peer/session）。
+tracing-subscriber = { version = "0.3.23", features = ["json"] }
+
+[lints]
+workspace = true

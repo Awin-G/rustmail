@@ -1,0 +1,23 @@
+[package]
+name = "rustmail-store"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Maildir 落盘与每用户 SQLite 索引"
+publish = false
+
+[dependencies]
+bitflags = "2.13.2"
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["sync", "rt"] }
+tracing = "0.1.44"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+
+[lints]
+workspace = true

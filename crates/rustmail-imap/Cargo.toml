@@ -1,0 +1,23 @@
+[package]
+name = "rustmail-imap"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "IMAP4rev1 协议实现：零拷贝解析、会话状态机与 IDLE 同步"
+publish = false
+
+[dependencies]
+bytes = "1.12.2"
+rustmail-store = { workspace = true }
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tracing = "0.1.44"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+
+[lints]
+workspace = true

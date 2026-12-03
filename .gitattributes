@@ -1,0 +1,28 @@
+* text=auto eol=lf
+
+*.rs text diff=rust
+*.toml text
+*.md text
+*.sh text eol=lf
+*.yml text
+*.yaml text
+*.js text
+*.mjs text
+*.css text
+*.svelte text
+*.json text
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.woff2 binary
+
+# 生成文件：不参与 GitHub 语言统计与逐行 review
+Cargo.lock linguist-generated
+web/package-lock.json linguist-generated
+
+# RFC 原文按文档处理，禁止行尾转换与差异高亮
+docs/protocols/rfc/*.txt linguist-documentation -text

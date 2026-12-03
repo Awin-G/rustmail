@@ -1,0 +1,98 @@
+name: Bug 报告
+description: 报告可复现的缺陷（安全漏洞请按 SECURITY.md 走私密渠道，不要用公开 issue）
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈。提交前请确认：**已搜索重复 issue**、**日志已脱敏**（口令、DKIM 私钥、
+        真实邮箱、公网 IP、证书内容）。安全漏洞不要走公开 issue。
+  - type: checkboxes
+    id: preflight
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 已搜索仓库 issue，没有重复报告
+          required: true
+        - label: 已从日志与配置中移除口令、密钥、真实邮箱与公网 IP
+          required: true
+        - label: 这不是安全漏洞（安全问题按 SECURITY.md 私密报告）
+          required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 现象
+      description: 实际发生了什么？期望的行为是什么？
+      placeholder: "例如：IMAP 客户端登录后 IDLE 不再推送新邮件，`journalctl -u rustmail` 里没有错误。"
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 复现步骤
+      description: 尽量给出最小、可重复的步骤；协议问题请附裸 TCP 命令与应答字节。
+      placeholder: |
+        1. 使用配置 ...
+        2. 执行 ...
+        3. 观察到 ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: rustmail 版本
+      description: "`rustmail --version` 的输出；源码运行请附 commit。"
+      placeholder: "0.1.0 (bac6305)"
+    validations:
+      required: true
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: 部署方式
+      options:
+        - systemd + nginx（文档路径）
+        - 源码直接运行（cargo run / target/release）
+        - 容器或其他方式
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: 操作系统与架构
+      placeholder: "Ubuntu 22.04 x86_64 / Debian 12 arm64"
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: 影响范围（可多选）
+      multiple: true
+      options:
+        - SMTP（入站 / 提交 / 出站队列）
+        - IMAP
+        - POP3
+        - 邮件认证（SPF / DKIM / DMARC / MTA-STS）
+        - 存储与索引
+        - 过滤器
+        - Web 管理面板
+        - 管理 API
+        - 部署 / systemd / nginx
+        - 其他
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 相关日志
+      description: "`journalctl -u rustmail` 或 `RUSTMAIL_LOG=debug` 的输出（先脱敏）。"
+      render: shell
+    validations:
+      required: false
+  - type: textarea
+    id: context
+    attributes:
+      label: 补充信息
+      description: 配置片段、抓包、客户端版本、是否只在特定负载下出现等。
+    validations:
+      required: false

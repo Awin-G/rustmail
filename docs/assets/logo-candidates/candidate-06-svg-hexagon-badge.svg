@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-label="rustmail">
+  <title>rustmail</title>
+  <!-- badge background：深色底自带对比，浅色/深色背景的 README 都能用 -->
+  <rect x="0" y="0" width="128" height="128" rx="28" fill="#12161C"/>
+  <!-- 六边形外框（Rust / 工程感，尖顶） -->
+  <path d="M64 19 L103 41.5 L103 86.5 L64 109 L25 86.5 L25 41.5 Z"
+        fill="none" stroke="#DA4B2B" stroke-width="7" stroke-linejoin="round"/>
+  <!-- 信封：主体 + 折角 -->
+  <rect x="40" y="47" width="48" height="34" rx="5" fill="#F5F7FA"/>
+  <path d="M43.5 50.5 L64 68 L84.5 50.5"
+        fill="none" stroke="#12161C" stroke-width="6"
+        stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

@@ -1,0 +1,38 @@
+# GitHub Release 自动生成的归类规则（配合 .github/workflows/release.yml）。
+# 标签不存在时对应分组为空，不影响发布。
+changelog:
+  exclude:
+    labels:
+      - skip-changelog
+  categories:
+    - title: 安全
+      labels:
+        - security
+    - title: 协议实现
+      labels:
+        - smtp
+        - imap
+        - pop3
+        - protocol
+    - title: 存储与队列
+      labels:
+        - storage
+        - queue
+    - title: Web 面板与管理 API
+      labels:
+        - web
+        - api
+    - title: 部署与运维
+      labels:
+        - deploy
+        - ops
+    - title: 文档
+      labels:
+        - docs
+    - title: 依赖与构建
+      labels:
+        - dependencies
+        - ci
+    - title: 其他变更
+      labels:
+        - "*"

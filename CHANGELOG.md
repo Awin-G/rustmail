@@ -1,0 +1,117 @@
+# 更新日志
+
+本文件记录用户可见的变更。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
+版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+
+## [Unreleased]
+
+### 工程化
+
+- 默认分支改为 `main`；CI 拆分为 fmt / clippy / test / rustdoc / MSRV / cargo-deny / 前端 /
+  文档站 / 部署模板独立任务。
+- 新增 tag 触发的发布流水线：构建内嵌前端、zig 交叉编译 glibc 2.31 产物、打包并校验
+  `SHA256SUMS` 后发布 GitHub Release（流程见 `RELEASING.md`）。
+- 新增每周 RustSec 与依赖策略扫描、Dependabot 分组更新、cargo-deny 配置、
+  `rust-toolchain.toml` / `rustfmt.toml` / `clippy.toml` / `.editorconfig`。
+- 新增 MkDocs Material 文档站（`mkdocs.yml`，部署到 GitHub Pages）与 `make` 常用命令。
+- 补齐开源仓库社区文件：CODE_OF_CONDUCT、SUPPORT、issue 表单、release 归类；
+  README 增补贡献/支持/发布入口，测试规模更新为 1,963。
+- 依赖安全：`rsa` 升级到 0.10（修复 RUSTSEC-2023-0071 Marvin 时序问题），
+  `ed25519-dalek` 升级到 3.0（curve25519-dalek 5.1，修复 RUSTSEC-2026-0620），
+  PEM 解析从无人维护的 `rustls-pemfile` 迁移到 `rustls-pki-types`；
+  `cargo audit` 与 `cargo deny check` 均为 0 漏洞。
+
+## [0.1.0] — 2026-12-02
+
+首个公开版本。单进程提供 SMTP / IMAP / POP3、邮件认证、规则过滤器、管理面板与 REST API。
+
+### 新增 · 协议
+
+- **SMTP 入站（25）**：ESMTP 全套扩展、`BDAT`/chunking、8BITMIME、SMTPUTF8 协商、
+  行长与 CRLF 严格规范化、`Received` 头注入、连接/发送/收件人限流。
+- **SMTP 提交（587 STARTTLS + AUTH / 465 隐式 TLS）**：`PLAIN`/`LOGIN` 认证，
+  25 端口永不通告 `AUTH`。
+- **出站投递**：MX 解析（含 null MX、隐式 MX）、并发投递（两级令牌 + 有界并发）、
+  队列重试（默认 30s / 30min / 1h，3 次后判永久失败）、TLS 强制策略、`5.4.4` 永久失败分类。
+- **DSN**：RFC 3461 延迟警告（`Action: delayed`）与退信（空发件人）；
+  双退信抑制与回环检测，自投递短路到本地存储，避免自环。
+- **IMAP 4rev1**：完整命令集 + `IDLE`、`LITERAL+`、`MOVE`、`UNSELECT`、`NAMESPACE`、
+  `SPECIAL-USE`、`UIDPLUS`、`CONDSTORE`、`QRESYNC`、`COMPRESS`、`SORT`、`THREAD`、`QUOTA`、
+  `ENABLE`、`ID`；untagged 应答安全点与跨会话增量同步。
+- **POP3**：RFC 1939 全套 + `STLS`、`UIDL`、`TOP`、`RESP-CODES`；与 IMAP 的互操作锁。
+- **别名路由**：`alias add/catchall/remove/list`，RCPT 阶段解析，catch-all 按域兜底。
+
+### 新增 · 存储与账号
+
+- **Maildir 兼容布局** + 自有 SQLite 索引（UID/UIDVALIDITY、flags、modseq、墓碑），
+  可被 mbsync / notmuch / rsync 等工具直接读取。
+- **崩溃安全**：落盘后才 ack；`kill -9` / 断电 / OOM 后索引自愈，消息内容永不重写。
+- **fsync 策略可配**：`always`（每封两次 fsync）或 `batched`（并发 APPEND 组提交）。
+- **账号库**：argon2id 口令哈希、bcrypt 兼容校验并自动升级、密码历史（旧密码重试不计失败、
+  不锁号）、账号级锁定阈值与窗口可配（默认 20 次 / 15 分钟）、多登录名（主名 + 附加名，共用一个收件箱）。
+- **默认邮箱幂等补建**：`rustmail user repair-mailboxes`，导入账号补 `Junk` 等特殊邮箱。
+
+### 新增 · 邮件认证与策略
+
+- **入站校验**：SPF（RFC 7208）、DKIM 验签（RFC 6376）、DMARC（RFC 7489），
+  结果写入 `Authentication-Results` / `Received-SPF`；`spf_enforce` / `dmarc_enforce` 可分别控制是否拒信。
+- **出站签名**：多域多 selector DKIM 私钥，按配置顺序匹配；私钥只存路径，不进入日志与管理 API。
+- **MTA-STS**（RFC 8461）：策略生成与磁盘发布（`/var/lib/rustmail/mta-sts/mta-sts.txt`）、
+  policy id、出站 TXT/HTTPS 拉取与 `enforce` 下不降级。
+- **入站拒收通知**：被拒邮件在收件人 INBOX 留一封 `postmaster@` 纯文本通知，
+  带每人每小时上限与 `(对端 IP, MAIL FROM, 原因)` 去重窗口。
+
+### 新增 · 过滤器
+
+- 规则引擎：字段 `from/to/subject/header/size/body/attachment-name` ×
+  操作符 `contains/equals/starts_with/regex/gt/lt` × 动作
+  `move/copy/mark-read/tag/discard/forward/redirect/keep`，`priority` 0–1000。
+- **管理员全局规则**：对所有账号生效、用户不可见不可禁用；执行顺序"全局 → 用户"，
+  `discard`/`redirect` 短路、`forward` 不短路。
+- 单封正文扫描上限、匹配超时、规则数/正则程序数上限全部可配；匹配失败 fail-open。
+
+### 新增 · 管理面板与 API
+
+- **Svelte 5 + Vite** 前端，产物 `include_dir!` 编译进二进制（部署不需要 Node、无外部 CDN）。
+- **双角色面板**：管理员（概览 KPI / 用户 / 域名 / 别名 / 队列 / 审计 / 过滤器 / 全局规则）
+  与普通账号（我的邮箱：改密、配额、客户端配置、DNS 指引、登录名、我的过滤器、垃圾邮件模板）。
+- **REST API**：`/api/login`、`/api/me*`、`/api/users*`、`/api/aliases*`、`/api/filters*`、
+  `/api/admin/filters/global*`、`/api/stats*`、`/api/queue*`、`/api/audit*`、`/api/health`、`/metrics`。
+- **会话安全**：Cookie 会话（`HttpOnly` + `SameSite=Strict`）、`X-CSRF-Token`、
+  `Origin`/`Sec-Fetch-Site` 同源校验；CSP 无 `unsafe-inline` 脚本。
+
+### 新增 · 运维
+
+- **systemd 单元**：非 root + `CAP_NET_BIND_SERVICE`，`ProtectSystem=strict`、
+  系统调用过滤、`MemoryMax=200M`、`MALLOC_ARENA_MAX=2`。
+- **glibc 兼容构建**：`deploy/build-for-prod.sh`（zig cc → `x86_64-linux-gnu.2.31`，
+  产物自动校验 GLIBC 符号上限）。
+- **nginx 只做 web**：面板反代、`/metrics` 白名单、MTA-STS 静态发布；邮件端口 TLS 在进程内终结。
+- **fail2ban 规则**：认证失败日志过滤 + jail（第 3 次失败先于账号锁定封 IP）。
+- **CLI**：`user add/passwd/delete/list/import/repair-mailboxes/login-name`、
+  `alias add/catchall/remove/list`、`--check-config` / `--check-paths`。
+
+### 性能
+
+- IMAP 跨会话同步改为事件合并 + 安全点增量重同步：10 会话共用 INBOX 并发 `APPEND`
+  ≈205 → ≈2,080 封/s（约 10×）。
+- `APPEND` 三段式缩小写锁临界区：同用户并发 ≈5.7×。
+- fsync 组提交（`batched`）：机械盘上并发 `APPEND` 显著提升。
+- UID 分配与索引插入合并为单事务，消除半个 UID 可见窗口。
+- 改用 mimalloc + 限制 blocking 线程池（每线程 glibc arena 会放大 RSS）。
+- DNS 查询超时可配（默认 2 s），避免慢 DNS 阻塞接收路径。
+
+### 修复
+
+- 修复 `RENAME` / `DELETE` 与并发 `APPEND` 的竞态（此前会静默失败）。
+- IMAP 分帧错误映射为 tagged `BAD` 并可安全重同步（不再一律 `BYE` 断连）。
+- `BODYSTRUCTURE` 单 part 扩展字段顺序符合 RFC 3501 §7.4.2。
+- `MAIL FROM` / `RCPT TO` 宽容解析（冒号后空格、无角括号地址）。
+- 兼容客户端用 `user@domain` 形式作为登录名。
+- 账号锁定阈值 5 → 20，避免客户端自动重试或分布式扫描误锁。
+- 管理面板 4 项越权/信息泄露问题（来源 IP、`X-Forwarded-For` 伪造、跨 jail 封禁互相删除）。
+
+### 文档
+
+- 新增完整的部署手册、配置参考、REST API 契约、协议合规矩阵与架构决策记录（见 `docs/`）。
+- 性能基准报告与安全审计报告公开（`docs/operations/`）。

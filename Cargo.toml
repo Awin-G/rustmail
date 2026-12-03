@@ -1,0 +1,56 @@
+[workspace]
+resolver = "3"
+members = [
+  "crates/rustmail-auth",
+  "crates/rustmail-core",
+  "crates/rustmail-store",
+  "crates/rustmail-smtp",
+  "crates/rustmail-imap",
+  "crates/rustmail-pop3",
+  "crates/rustmail-web",
+  "crates/rustmail-mailauth",
+  "crates/rustmail-admin",
+  "crates/rustmail-filters",
+  "crates/rustmail",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+authors = ["rustmail contributors"]
+license = "MIT"
+# 正式托管地址确定后补 repository / homepage / documentation；
+# 所有 crate 均为 publish = false（不发布到 crates.io），因此不声明 keywords / categories。
+
+[workspace.dependencies]
+rustmail-admin = { version = "0.1.0", path = "crates/rustmail-admin" }
+rustmail-auth = { version = "0.1.0", path = "crates/rustmail-auth" }
+rustmail-core = { version = "0.1.0", path = "crates/rustmail-core" }
+rustmail-filters = { version = "0.1.0", path = "crates/rustmail-filters" }
+rustmail-imap = { version = "0.1.0", path = "crates/rustmail-imap" }
+rustmail-mailauth = { version = "0.1.0", path = "crates/rustmail-mailauth" }
+rustmail-pop3 = { version = "0.1.0", path = "crates/rustmail-pop3" }
+rustmail-smtp = { version = "0.1.0", path = "crates/rustmail-smtp" }
+rustmail-store = { version = "0.1.0", path = "crates/rustmail-store" }
+rustmail-web = { version = "0.1.0", path = "crates/rustmail-web" }
+
+# 跨 crate 统一的静态检查门槛。各成员通过 `[lints] workspace = true` 继承。
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+mem_forget = "deny"
+
+# 发布构建：单二进制体积与运行性能优先，构建时间让位于 LTO。
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+# 基准测试与 release 使用同一套优化，避免测量到"未优化"的数字。
+[profile.bench]
+inherits = "release"

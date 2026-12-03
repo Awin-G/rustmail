@@ -1,0 +1,42 @@
+# 依赖策略：许可证、RustSec 公告、重复版本、来源。
+#
+# 本地：cargo deny check
+# CI：.github/workflows/ci.yml（PR）与 .github/workflows/security.yml（每周定时）
+
+[graph]
+targets = ["x86_64-unknown-linux-gnu"]
+
+[advisories]
+ignore = [
+]
+
+[licenses]
+# 允许的 SPDX 许可证。新增依赖若使用列表之外的许可证，CI 会失败并提示在这里评估。
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+    "CC0-1.0",
+    "Unlicense",
+    "BSL-1.0",
+]
+confidence-threshold = 0.9
+exceptions = []
+
+[bans]
+# 重复版本只警告（升级依赖时人工确认），通配版本要求直接禁止。
+multiple-versions = "warn"
+wildcards = "deny"
+deny = []
+skip = []
+skip-tree = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

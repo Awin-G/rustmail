@@ -1,0 +1,43 @@
+# rustmail jail（fail2ban drop-in）
+#
+# 安装位置：/etc/fail2ban/jail.d/rustmail.local
+#
+# 只包含 [rustmail] 这一段。**不要**在本文件重复定义 [DEFAULT]：
+# drop-in 里的 [DEFAULT] 会覆盖 /etc/fail2ban/jail.local 的 [DEFAULT]，
+# 把 SSH/rustmail 共用的 bantime/findtime/ignoreip 一起改掉。
+#
+# 如果生产 /etc/fail2ban/jail.local 里已经有 [rustmail] 段：安装本文件后把那段删掉
+# （或保证两处参数完全一致再保留），避免以后改一处忘另一处。
+#
+# 生产 [DEFAULT] 需要（与 /etc/fail2ban/jail.local 对齐，部署时核对）：
+#   [DEFAULT]
+#   bantime  = 1h
+#   findtime = 10m
+#   maxretry = 3
+#   ignoreip = 127.0.0.1/8 ::1 <USER_EGRESS_IP_1> <USER_EGRESS_IP_2>
+#
+# 白名单 IP 占位说明：`<USER_EGRESS_IP_1>` / `<USER_EGRESS_IP_2>` 是用户真实出口 IP，
+# 不要写死、不要猜测；部署时从 lead/运维处取当前值填入（生产曾因漏写而在验收时误封用户）。
+# 127.0.0.1/8 与 ::1 必须保留：本机回环验收脚本会产生认证失败日志，不能自封。
+
+[rustmail]
+
+enabled  = true
+backend  = systemd
+filter   = rustmail
+maxretry = 3
+findtime = 10m
+bantime  = 1h
+# 审计 D-M1（ufw 跨 jail 误删）：sshd 封禁限定目的地址，使规则形态与 [rustmail]
+# （reject ... to any）不同；ufw 0.36 会把同形规则合并，形态不同才能共存，
+# 任一 jail unbanip 只删自己那条。实测（2026-12-02）：两规则共存、删其一另一条保留。
+action   = ufw
+
+# 对账：`fail2ban-client status <jail>` + `ufw status | grep -E 'DENY|REJECT'` 两边
+# 都应出现该 IP；只在一个 jail 里 unban 时，另一个 jail 的封禁不应消失（依赖 sshd
+# 用了不同 destination；若仍出现互相删除，检查两处 action 是否都被改动）。
+
+# 与生产 /etc/fail2ban/jail.local 的对照（生产用 [DEFAULT] + 两个 jail 段）：
+#   [sshd]     action = ufw[destination=203.0.113.10]   # 与 rustmail 的 to any 形态不同
+#   [DEFAULT]  bantime.increment = true、bantime.factor = 2、bantime.maxtime = 1w
+#              （重复违规 IP 指数退避，缓解分布式源打账号锁定）
