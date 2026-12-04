@@ -1,0 +1,32 @@
+[package]
+name = "rustmail-mailauth"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "SPF / DKIM / DMARC / MTA-STS 邮件认证库"
+publish = false
+
+[dependencies]
+async-trait = "0.1.92"
+base64 = "0.23.1"
+ed25519-dalek = { version = "3.0.0", features = ["pem"] }
+hickory-resolver = "0.26.4"
+pkcs8 = { version = "0.10.2", features = ["pem"] }
+psl = "2.1.269"
+rand = "0.10.4"
+rsa = { version = "0.10.0", features = ["pkcs1v15"] }
+sha2 = "0.10.9"
+thiserror = "2.0.21"
+time = "0.3.55"
+tokio = { version = "1.54.1", features = ["macros", "rt", "sync", "time"] }
+xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
+zeroize = "1.8.2"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "time"] }
+
+[lints]
+workspace = true

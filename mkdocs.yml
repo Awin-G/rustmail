@@ -1,0 +1,155 @@
+# rustmail 文档站（MkDocs Material）
+#
+# 本地预览：make docs-install && make docs-serve
+# CI：.github/workflows/docs.yml 构建并部署到 GitHub Pages
+#
+# 公开文档在 docs/ 下；docs/internal/ 是开发与运维过程记录，不进入站点。
+
+site_name: rustmail
+site_description: 单进程、内存可控的 Rust 邮件服务器：SMTP / IMAP / POP3 + 内嵌 Web 管理面板
+site_author: rustmail contributors
+docs_dir: docs
+site_dir: site
+use_directory_urls: true
+
+theme:
+  name: material
+  language: zh
+  logo: assets/logo.svg
+  favicon: assets/favicon.svg
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.indexes
+    - navigation.top
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.tabs.link
+    - toc.follow
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: deep orange
+      accent: deep orange
+      toggle:
+        icon: material/weather-night
+        name: 切换到深色
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: deep orange
+      accent: deep orange
+      toggle:
+        icon: material/weather-sunny
+        name: 切换到浅色
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - def_list
+  - footnotes
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+      toc_depth: 3
+  - pymdownx.details
+  - pymdownx.highlight
+  - pymdownx.inlinehilite
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.tasklist:
+      custom_checkbox: true
+
+plugins:
+  - search:
+      lang:
+        - zh
+        - en
+
+# 仓库内指向 docs 之外的链接（README、web/README）在站点里无法解析，
+# 这类链接由 .github/scripts/check-links.mjs 在仓库侧校验，站点构建不重复报错。
+validation:
+  links:
+    not_found: ignore
+
+# 过程记录不发布到站点
+exclude_docs: |
+  internal/**
+  requirements.txt
+# 非 Markdown 资产（截图、RFC 原文）不要求进入导航
+not_in_nav: |
+  assets/**
+  protocols/rfc/**
+
+nav:
+  - 首页: index.md
+  - 开始使用:
+      - 概览: getting-started/index.md
+      - 快速开始（本地试跑）: getting-started/quickstart.md
+      - 第三方客户端兼容性验证: getting-started/clients.md
+  - 部署:
+      - 部署总览: deployment/index.md
+      - 系统要求: deployment/requirements.md
+      - 构建: deployment/build.md
+      - 安装与首次启动: deployment/install.md
+      - 配置参考: deployment/configuration.md
+      - TLS 证书与续期: deployment/tls.md
+      - 反向代理与 MTA-STS: deployment/reverse-proxy.md
+      - DNS 记录: deployment/dns.md
+      - 防火墙与防爆破: deployment/firewall.md
+      - 备份与恢复: deployment/backup-restore.md
+      - 升级与回滚: deployment/upgrade.md
+      - 故障排查: deployment/troubleshooting.md
+      - 自带域名（BYOD）: deployment/byod.md
+  - 架构:
+      - 架构总览: architecture/index.md
+      - 进程模型与端口: architecture/overview.md
+      - 存储设计: architecture/storage.md
+      - 出站队列与投递: architecture/queue.md
+      - 内存预算: architecture/memory-budget.md
+      - 安全设计: architecture/security.md
+      - MTA-STS 策略: architecture/mta-sts.md
+      - 入站拒收通知: architecture/notifications.md
+      - 全局过滤器规则: architecture/global-filters.md
+      - 自带域名（BYOD）: architecture/byod.md
+      - 管理 API 契约: architecture/web-api.md
+      - 架构决策记录（ADR）:
+          - ADR-0001 进程内 TLS 终结: architecture/adr/0001-tls-termination-in-process.md
+          - ADR-0002 用户自带域名: architecture/adr/0002-byod-domains.md
+  - 协议:
+      - 协议合规总览: protocols/index.md
+      - SMTP 核心: protocols/smtp-core.md
+      - SMTP 提交与扩展: protocols/smtp-extensions.md
+      - IMAP 核心: protocols/imap-core.md
+      - IMAP 扩展: protocols/imap-extensions.md
+      - POP3: protocols/pop3.md
+      - 邮件安全协议: protocols/mail-security.md
+  - 管理 API:
+      - API 总览: api/index.md
+      - 认证与账号自助: api/authentication.md
+      - 数据模型: api/data-models.md
+      - 用户管理: api/users.md
+      - 域与别名: api/domains-aliases.md
+      - 过滤器: api/filters.md
+      - 出站队列: api/queue.md
+      - 统计与指标: api/stats.md
+      - 审计: api/audit.md
+      - 邮件客户端配置: api/mailbox-client.md
+  - 运维与质量:
+      - 总览: operations/index.md
+      - 监控与可观测性: operations/observability.md
+      - 基准报告: operations/benchmarks.md
+      - 安全审计报告: operations/security-audit.md
+      - 验收标准: operations/acceptance-criteria.md
+      - 验证快照: operations/verification.md
+
+extra:
+  generator: false
+
+copyright: MIT © 2026 rustmail contributors

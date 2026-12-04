@@ -1,0 +1,24 @@
+[package]
+name = "rustmail-auth"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "账号库、口令哈希、锁定策略、别名解析与会话令牌"
+publish = false
+
+[dependencies]
+argon2 = "0.6.0"
+bcrypt = "0.19.3"
+rand = "0.10.4"
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+rustmail-core = { workspace = true }
+thiserror = "2.0.21"
+tracing = "0.1.44"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[lints]
+workspace = true

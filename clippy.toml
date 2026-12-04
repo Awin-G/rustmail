@@ -1,0 +1,4 @@
+# Clippy 配置值（lint 级别在 Cargo.toml 的 [workspace.lints] 中统一设置）
+#
+# MSRV 与 Cargo.toml 的 rust-version 保持一致：低于该版本的标准库 API 不提示。
+msrv = "1.100"

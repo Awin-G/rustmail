@@ -1,0 +1,34 @@
+[package]
+name = "rustmail-admin"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+publish = false
+description = "管理 API 的真实后端：auth 用户、别名、spool 队列、统计、审计与过滤器的 trait 实现"
+
+[dependencies]
+async-trait = "0.1"
+rand = "0.8.5"
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+rustmail-auth = { workspace = true }
+rustmail-core = { workspace = true }
+rustmail-filters = { workspace = true }
+rustmail-mailauth = { workspace = true }
+rustmail-store = { workspace = true }
+rustmail-web = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt"] }
+tracing = "0.1"
+
+[dev-dependencies]
+axum = "0.8"
+tempfile = "3.27.0"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+tower = { version = "0.5", features = ["util"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,50 @@
+# Rust 构建产物
+/target/
+**/target/
+/site/
+*.rs.bk
+*.profraw
+*.profdata
+
+# 前端依赖与构建产物（由 crates/rustmail-web/build.rs 在编译期嵌入二进制）
+web/node_modules/
+web/dist/
+
+# Python（协议 E2E / 压测脚本）
+__pycache__/
+*.py[cod]
+.venv/
+
+# 运行时、本地配置与日志
+/tmp/
+*.log
+.env
+.env.*
+*.local.toml
+
+# 证书与私钥：任何情况下都不入库（部署时在服务器生成）
+*.pem
+*.key
+*.p12
+*.pfx
+
+# 数据库/凭据/日志：运行时产物，一律不入库
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+.credentials
+*.bak
+*.orig
+*.rej
+
+# 编辑器 / 操作系统
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*~
+
+# 压测原始输出（只保留 summary）
+benches/results/*/raw/

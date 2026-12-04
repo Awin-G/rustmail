@@ -1,0 +1,25 @@
+[server]
+hostname = "mail.example.com"
+domains = ["example.com", "mail.example.com"]
+data_dir = "/tmp/rustmail-e2e/data"
+maildir_base = "/tmp/rustmail-e2e/mail"
+spool_dir = "/tmp/rustmail-e2e/spool"
+
+[listen]
+smtp = "127.0.0.1:10025"
+submission = "127.0.0.1:10587"
+submissions = "127.0.0.1:10465"
+imaps = "127.0.0.1:10993"
+pop3s = "127.0.0.1:10995"
+admin = "127.0.0.1:18443"
+
+[tls]
+cert = "/tmp/rustmail-e2e/tls/cert.pem"
+key = "/tmp/rustmail-e2e/tls/key.pem"
+
+[auth]
+argon2_memory_kib = 8192
+argon2_iterations = 1
+
+[mailauth]
+enabled = false

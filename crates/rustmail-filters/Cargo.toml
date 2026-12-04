@@ -1,0 +1,21 @@
+[package]
+name = "rustmail-filters"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+publish = false
+description = "服务端投递期过滤器引擎：规则模型、匹配、动作执行（供 SMTP 投递管线接入）"
+
+[dependencies]
+regex = "1.13.1"
+rustmail-store = { workspace = true }
+thiserror = "2.0.21"
+tracing = "0.1.44"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[lints]
+workspace = true

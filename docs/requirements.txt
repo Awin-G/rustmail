@@ -1,0 +1,2 @@
+# 文档站构建依赖（CI 与本地 `make docs-install` 共用）
+mkdocs-material==9.8.2
