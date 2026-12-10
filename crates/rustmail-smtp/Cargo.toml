@@ -19,7 +19,7 @@ rustmail-core = { workspace = true }
 rustmail-filters = { workspace = true }
 rustmail-mailauth = { workspace = true }
 rustmail-store = { workspace = true }
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 thiserror = "2"
 time = "0.3.55"
 tokio = { version = "1.54.1", features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
