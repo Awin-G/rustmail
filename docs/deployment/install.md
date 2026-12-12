@@ -2,6 +2,18 @@
 
 本页把生产二进制落到服务器上：创建系统用户与目录、安装配置和 systemd 单元、解释 capability 与沙箱、完成首次启动验证并创建第一个管理员账号。命令默认在仓库根目录、以 sudo 执行。
 
+!!! tip "想省事？用一键安装脚本"
+    如果不想逐条执行本页命令，可以直接运行交互式脚本，一条命令完成环境检查、域名/TLS/管理员、
+    二进制下载（含 SHA256 校验）、配置与 DKIM 生成、systemd 与可选 nginx、启动自检，最后打印
+    可直接照抄的 DNS 清单（含 PTR 与 25 端口提示）：
+
+    ```bash
+    curl -fsSL https://raw.githubusercontent.com/awin-g/rustmail/main/deploy/install.sh | sudo bash
+    ```
+
+    支持 `--dry-run`、`--yes`、`--non-interactive` 与 `--prefix` 测试模式，参数与交互流程见
+    [一键安装](one-click.md)。下面的手工步骤适合需要逐项控制或排错的场景。
+
 ## 1. 创建系统用户
 
 ```bash

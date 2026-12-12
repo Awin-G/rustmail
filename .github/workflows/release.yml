@@ -73,6 +73,8 @@ jobs:
           for f in deploy/config.example.toml deploy/rustmail.service deploy/nginx-web.conf; do
             [[ -f $f ]] && install -m 0644 "$f" "$NAME/deploy/"
           done
+          # 一键安装脚本随发布包分发，保留可执行权限（也可单独 curl 使用）
+          install -m 0755 deploy/install.sh "$NAME/deploy/install.sh"
           # 可选的 fail2ban 模板：仓库里有就打包，没有就跳过（本机部署模板不随发布）
           if [[ -d deploy/fail2ban ]]; then
             mkdir -p "$NAME/deploy/fail2ban/filter.d" "$NAME/deploy/fail2ban/jail.d"

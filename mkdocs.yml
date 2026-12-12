@@ -112,6 +112,7 @@ nav:
       - 用 REST API 做自动化: tutorials/api-automation.md
       - 从 v0.1.0 升级到 v0.1.1: tutorials/upgrade.md
   - 部署:
+      - 一键安装（推荐）: deployment/one-click.md
       - 部署总览: deployment/index.md
       - 系统要求: deployment/requirements.md
       - 构建: deployment/build.md

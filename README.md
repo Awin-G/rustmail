@@ -93,6 +93,9 @@ flowchart LR
 ## 快速开始
 
 ```bash
+# 0) 一键安装（Ubuntu/Debian，推荐）：curl -fsSL ... | sudo bash
+curl -fsSL https://raw.githubusercontent.com/awin-g/rustmail/main/deploy/install.sh | sudo bash
+
 # 1) 构建（不装 Node 也能编译；此时面板内嵌占位页，详见「构建与测试」）
 cargo build --release -p rustmail
 
