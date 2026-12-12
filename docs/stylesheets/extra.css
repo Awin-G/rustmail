@@ -639,3 +639,36 @@
 .md-typeset .rm-terminal pre {
   overflow: hidden;
 }
+
+.md-typeset .rm-terminal pre > code {
+  overflow: hidden;
+  display: block;
+  padding: 0;
+}
+
+/* 终端内不显示滚动条（内容已 pre-wrap 折行） */
+.md-typeset .rm-terminal pre,
+.md-typeset .rm-terminal pre > code {
+  scrollbar-width: none;
+}
+
+.md-typeset .rm-terminal pre::-webkit-scrollbar,
+.md-typeset .rm-terminal pre > code::-webkit-scrollbar {
+  display: none;
+}
+
+/* 终端内的「复制」按钮：融入暗色卡片，不抢视觉 */
+.md-typeset .rm-terminal .md-code__button {
+  top: 0.35rem;
+  right: 0.35rem;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 0.35rem;
+  background: rgba(255, 255, 255, 0.06);
+  color: #8b95a2;
+}
+
+.md-typeset .rm-terminal .md-code__button:hover {
+  background: rgba(218, 75, 43, 0.25);
+  color: #fff;
+}
