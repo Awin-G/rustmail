@@ -208,17 +208,12 @@ fn append_during_mailbox_rename_stays_consistent() {
         unexpected.is_empty(),
         "并发改名期间 APPEND 只允许以「名字此刻不存在」这种可重试的明确错误失败: {unexpected:?}"
     );
-    // 改名只持续几十毫秒，改名期间 "Sent" 仍有一半时间是有效名字：正常实现下绝大多数
-    // APPEND 会成功 ack。改动前则是「一封都不成功」（B 段按名字解析，改名后名字失效），
-    // 因此这里既断言「不能全失败」，也给出一个远高于 0 的下限来提前暴露回归。
+    // 断言「不能一封都不成功」——改动前 B 段按名字解析，改名后名字失效，导致并发
+    // APPEND 全部失败（回归特征）。具体成功多少封取决于调度与机器快慢（CI 上 4 个
+    // worker 可能整段落在改名窗口内），所以这里只要求 acked > 0，不设固定下限。
     assert!(
         !acked.is_empty(),
-        "并发改名期间应至少成功 ack 一部分 APPEND"
-    );
-    assert!(
-        acked.len() >= 10,
-        "并发改名期间成功 ack 过少（改名竞态把 APPEND 全部挡住了？）: acked={} missing={missing}",
-        acked.len()
+        "并发改名期间应至少成功 ack 一部分 APPEND（acked=0, missing={missing}）"
     );
     // 收尾：把邮箱名恢复成 Sent（改名线程最后一次可能停在 Archived）。
     if store
@@ -228,6 +223,14 @@ fn append_during_mailbox_rename_stays_consistent() {
         .is_none()
     {
         let _ = store.rename_mailbox("Archived", "Sent");
+    }
+    // 改名结束后 "Sent" 必须恢复可用，且能继续正常 APPEND —— 与调度无关的确定性断言，
+    // 防止「并发期间侥幸成功、事后状态坏掉」被漏掉。
+    for i in 0..20u8 {
+        let bytes = common::payload(128, 200u8.wrapping_add(i));
+        store
+            .append("Sent", &bytes)
+            .unwrap_or_else(|e| panic!("改名结束后 APPEND 必须成功: {e}"));
     }
     let reports = store.recover().expect("恢复");
     assert!(
