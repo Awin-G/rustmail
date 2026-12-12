@@ -8,9 +8,13 @@
 site_name: rustmail
 site_description: 单进程、内存可控的 Rust 邮件服务器：SMTP / IMAP / POP3 + 内嵌 Web 管理面板
 site_author: rustmail contributors
+site_url: https://awin-g.github.io/rustmail/
 docs_dir: docs
 site_dir: site
 use_directory_urls: true
+
+extra_css:
+  - stylesheets/extra.css
 
 theme:
   name: material
@@ -54,6 +58,9 @@ markdown_extensions:
       permalink: true
       toc_depth: 3
   - pymdownx.details
+  - pymdownx.emoji:
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+      emoji_generator: !!python/name:material.extensions.emoji.to_svg
   - pymdownx.highlight
   - pymdownx.inlinehilite
   - pymdownx.superfences:
@@ -93,6 +100,13 @@ nav:
       - 概览: getting-started/index.md
       - 快速开始（本地试跑）: getting-started/quickstart.md
       - 第三方客户端兼容性验证: getting-started/clients.md
+  - 教程:
+      - 教程总览: tutorials/index.md
+      - 从空 VPS 上线到能收发信: tutorials/vps-deploy.md
+      - 客户端配置（桌面与手机）: tutorials/client-setup.md
+      - 接入自己的域名（BYOD）: tutorials/byod.md
+      - 用 REST API 做自动化: tutorials/api-automation.md
+      - 从 v0.1.0 升级到 v0.1.1: tutorials/upgrade.md
   - 部署:
       - 部署总览: deployment/index.md
       - 系统要求: deployment/requirements.md
@@ -151,5 +165,9 @@ nav:
 
 extra:
   generator: false
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/awin-g/rustmail
+      name: GitHub 上的 rustmail
 
 copyright: MIT © 2026 rustmail contributors

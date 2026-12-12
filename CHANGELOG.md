@@ -3,6 +3,17 @@
 本文件记录用户可见的变更。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.1] — 2026-12-10
+
+安全修复版本，建议所有 0.1.0 用户升级。
+
+### 安全
+
+- 升级 `serde_json` 1.0.154 → 1.0.157，修复两个 RustSec 公告：
+  - **RUSTSEC-2026-0649**：从 `Map` 反序列化 `RawValue` 时跳过 JSON 校验，可注入额外字段；
+  - **RUSTSEC-2026-0650**：解析不可信输入可能造成栈溢出。
+- `cargo audit` / `cargo deny check` 恢复为零漏洞；CI 新增每周 RustSec 扫描。
+
 ## [Unreleased]
 
 ### 工程化

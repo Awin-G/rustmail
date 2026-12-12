@@ -1,7 +1,7 @@
 {
   "name": "rustmail-web-ui",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "description": "rustmail 管理面板前端（Svelte + Vite，构建产物内嵌进 rustmail-web 二进制）",
   "scripts": {

@@ -1884,7 +1884,7 @@ dependencies = [
 
 [[package]]
 name = "rustmail"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -1911,7 +1911,7 @@ dependencies = [
 
 [[package]]
 name = "rustmail-admin"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "axum",
@@ -1934,7 +1934,7 @@ dependencies = [
 
 [[package]]
 name = "rustmail-auth"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "argon2",
  "bcrypt",
@@ -1948,7 +1948,7 @@ dependencies = [
 
 [[package]]
 name = "rustmail-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "thiserror",
@@ -1959,7 +1959,7 @@ dependencies = [
 
 [[package]]
 name = "rustmail-filters"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "regex",
  "rustmail-store",
@@ -1970,7 +1970,7 @@ dependencies = [
 
 [[package]]
 name = "rustmail-imap"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytes",
  "rustmail-store",
@@ -1982,7 +1982,7 @@ dependencies = [
 
 [[package]]
 name = "rustmail-mailauth"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "base64",
@@ -2003,7 +2003,7 @@ dependencies = [
 
 [[package]]
 name = "rustmail-pop3"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytes",
  "rustmail-auth",
@@ -2017,7 +2017,7 @@ dependencies = [
 
 [[package]]
 name = "rustmail-smtp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "base64",
@@ -2042,7 +2042,7 @@ dependencies = [
 
 [[package]]
 name = "rustmail-store"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bitflags",
  "rusqlite",
@@ -2054,7 +2054,7 @@ dependencies = [
 
 [[package]]
 name = "rustmail-web"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "axum",
