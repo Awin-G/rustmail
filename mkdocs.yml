@@ -16,8 +16,12 @@ use_directory_urls: true
 extra_css:
   - stylesheets/extra.css
 
+extra_javascript:
+  - javascripts/landing.js
+
 theme:
   name: material
+  custom_dir: overrides
   language: zh
   logo: assets/logo.svg
   favicon: assets/favicon.svg

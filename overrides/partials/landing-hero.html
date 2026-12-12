@@ -1,0 +1,74 @@
+<div class="rm-landing">
+
+<div class="rm-hero">
+<div class="rm-hero-inner">
+<div class="rm-hero-copy">
+<p class="rm-eyebrow">Rust · 单进程 · 自托管</p>
+<h1>轻量邮件服务器</h1>
+<p class="rm-hero-sub">Rust 原生实现，内存占用低，部署更轻松。</p>
+<p class="rm-hero-desc">SMTP / IMAP / POP3 + DKIM·SPF·DMARC·MTA-STS + 内嵌 Web 管理面板与 REST API
+全部编进一个二进制。一台 1C1G 的 VPS 就能跑起 1–10 人的自托管邮件域：不要数据库服务、
+不要 Node 运行时、不要额外守护进程。</p>
+<div class="rm-hero-actions">
+<a class="rm-btn rm-btn--primary" href="getting-started/quickstart/">快速开始</a>
+<a class="rm-btn rm-btn--ghost" href="tutorials/index/">跟着教程做</a>
+<a class="rm-btn rm-btn--ghost" href="https://github.com/awin-g/rustmail">查看源码</a>
+</div>
+<p class="rm-hero-badges">
+<a href="https://github.com/awin-g/rustmail/releases/tag/v0.1.1"><img src="https://img.shields.io/badge/version-v0.1.1-deep%20orange?style=flat-square" alt="version v0.1.1"></a>
+<a href="https://github.com/awin-g/rustmail/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="license MIT"></a>
+<a href="https://github.com/awin-g/rustmail"><img src="https://img.shields.io/badge/GitHub-awin--g%2Frustmail-181717?style=flat-square&logo=github&logoColor=white" alt="GitHub 仓库"></a>
+<img src="https://img.shields.io/badge/platform-linux%20x86__64-lightgrey?style=flat-square" alt="linux x86_64">
+</p>
+</div>
+<div class="rm-hero-visual">
+<div class="rm-gauge-wrap">
+<svg class="rm-gauge" viewBox="0 0 300 300" data-max="140" role="img" aria-label="空载内存 27.1 MiB">
+<defs>
+<linearGradient id="rmGaugeGradient" x1="0" y1="0" x2="1" y2="1">
+<stop offset="0%" stop-color="#DA4B2B"></stop>
+<stop offset="100%" stop-color="#F79862"></stop>
+</linearGradient>
+</defs>
+<circle class="rm-gauge-track" cx="150" cy="150" r="120"></circle>
+<circle class="rm-gauge-bar" cx="150" cy="150" r="120"></circle>
+</svg>
+<div class="rm-gauge-value" data-count-to="27.1">
+<strong><span class="rm-gauge-num">0.0</span><small>MiB</small></strong>
+<span class="rm-gauge-label">空载内存</span>
+</div>
+</div>
+<ul class="rm-chips">
+<li><b>18.9 MB</b> 单文件</li>
+<li><b>7.9 MB</b> 压缩包</li>
+<li><b>≈28 KiB</b> / 空闲连接</li>
+<li><b>0</b> 运行时依赖</li>
+</ul>
+<div class="rm-terminal">
+<div class="rm-terminal-bar"><i></i><i></i><i></i><span>bash</span></div>
+<pre><code><span class="rm-t-line"><span class="rm-p">$</span> curl -LO …/v0.1.1/rustmail-…-gnu.tar.gz</span><span class="rm-t-line"><span class="rm-p">$</span> tar xzf rustmail-…-gnu.tar.gz</span><span class="rm-t-line"><span class="rm-p">$</span> sudo ./rustmail-…/bin/rustmail --config …</span><span class="rm-t-line"><span class="rm-ok">  ✓</span> config   /etc/rustmail/config.toml</span><span class="rm-t-line"><span class="rm-ok">  ✓</span> smtp     :25 :465 :587</span><span class="rm-t-line"><span class="rm-ok">  ✓</span> imap     :993   <span class="rm-dim">pop3 :995</span></span><span class="rm-t-line"><span class="rm-ok">  ✓</span> panel    https://mail.example.com</span><span class="rm-t-line"><span class="rm-dim">  memory   27.1 MiB  ·  version 0.1.1</span></span></code></pre>
+</div>
+</div>
+</div>
+</div>
+
+
+<div class="rm-highlights">
+<div class="rm-hl">
+<div class="rm-hl-icon" aria-hidden="true">▣</div>
+<h3>小体积二进制</h3>
+<p>单文件 18.9 MB（压缩包 7.9 MB），内嵌前端与管理面板，不需要 Node 运行时，也不依赖数据库服务。</p>
+</div>
+<div class="rm-hl">
+<div class="rm-hl-icon" aria-hidden="true">◔</div>
+<h3>低内存运行</h3>
+<p>空载 27.1 MiB，每多一条空闲 IMAP 连接约 +28 KiB；2000 条空闲连接 82.2 MiB，近似线性可预算。</p>
+</div>
+<div class="rm-hl">
+<div class="rm-hl-icon" aria-hidden="true">⛨</div>
+<h3>TLS 与邮件安全</h3>
+<p>进程内 TLS 终结；入站 SPF / DKIM / DMARC 校验并写入 <code>Authentication-Results</code>，出站自动 DKIM 签名。</p>
+</div>
+</div>
+
+</div>
