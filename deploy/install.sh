@@ -702,6 +702,17 @@ command_exists() {
     command -v "$1" >/dev/null 2>&1
 }
 
+# 以服务账号身份执行命令：优先 sudo，其次 runuser（最小化镜像里常常没有 sudo）
+as_service_user() {
+    if command_exists sudo; then
+        sudo -u "$SERVICE_USER" "$@"
+    elif command_exists runuser; then
+        runuser -u "$SERVICE_USER" -- "$@"
+    else
+        su -s /bin/sh "$SERVICE_USER" -c "$(printf '%q ' "$@")"
+    fi
+}
+
 # ---------------------------------------------------------------------------
 # 失败处理与回滚
 # ---------------------------------------------------------------------------
@@ -1006,6 +1017,280 @@ ensure_work_dir() {
     log "临时目录 ${TMP_WORK_DIR}"
 }
 
+
+# ---------------------------------------------------------------------------
+# 内置兜底模板
+#
+# 从发布包 / 仓库里找不到 deploy/ 模板时（例如 `curl | bash` 但没网、或只给了
+# `--binary` 的离线安装），用这里的内置副本兜底，保证安装流程不会中断。
+# 内容与仓库 deploy/ 下的模板保持一致；发布包存在时永远优先用发布包里的。
+# ---------------------------------------------------------------------------
+embedded_template() {
+    local name=$1
+    case "$name" in
+        config.example.toml)
+            cat <<'RUSTMAIL_EOF'
+# rustmail 配置示例（部署到 /etc/rustmail/config.toml，权限 0600）
+# 字段语义见 docs/architecture/overview.md §5
+
+[server]
+hostname = "mail.example.com"
+# 多域名：同一账号，任意域名解析过来都一样用（D18/D19）
+domains = ["example.com", "mail.example.com"]
+data_dir = "/var/lib/rustmail"
+maildir_base = "/var/mail"
+spool_dir = "/var/spool/rustmail"
+
+[listen]
+smtp = "0.0.0.0:25"
+submission = "0.0.0.0:587"
+submissions = "0.0.0.0:465"
+imaps = "0.0.0.0:993"
+pop3s = "0.0.0.0:995"
+# 管理 API 只允许回环（由 nginx 反代，ADR-0001）
+admin = "127.0.0.1:8443"
+
+[tls]
+cert = "/etc/rustmail/tls/fullchain.pem"
+key = "/etc/rustmail/tls/privkey.pem"
+
+[limits]
+max_message_size = 52428800      # 50 MiB
+max_recipients = 100
+max_connections = 2048
+idle_timeout_secs = 1800
+read_timeout_secs = 300
+per_connection_memory_kib = 256
+# 外置字面量（APPEND 大邮件）全局磁盘预算（MiB，1..=65536）
+spill_budget_mib = 512
+# spill 目录；不配则用 <data_dir>/spill
+# spill_dir = "/var/lib/rustmail/spill"
+
+[memory]
+soft_limit_mib = 100
+hard_limit_mib = 140
+
+[storage]
+index_flush_interval_ms = 1000
+uidvalidity_keep_days = 30
+quota_default_mib = 1024
+# 落盘策略：always（每封两次 fsync，默认）或 batched（并发 APPEND 组提交，一次 fsync 覆盖一批；
+# ack 仍等到持久化完成）。机械盘上 batched 可显著提升 APPEND 吞吐。
+fsync_policy = "always"
+fsync_max_batch = 128
+fsync_max_delay_ms = 5
+
+[queue]
+retry_intervals_secs = [30, 1800, 3600]
+max_queue_items = 100000
+max_bounce_depth = 1
+# 临时失败持续多久后发延迟警告（Action: delayed，秒；0 = 关闭）
+delayed_notify_after_secs = 1800
+# 每封原邮件最多发几次延迟警告（0 = 关闭）
+delayed_notify_max_per_message = 1
+
+[auth]
+argon2_memory_kib = 19456
+argon2_iterations = 2
+argon2_parallelism = 1
+legacy_bcrypt = true
+
+# 改密后的旧密码（docs/architecture/security.md §2.1）：
+# 新密码立即生效；旧密码不能登录，但被替换的哈希会进 password_history，客户端仍用
+# 旧密码重试时**不计失败、不锁号**，日志走 "…认证使用旧密码"（fail2ban 不匹配），
+# 不会再出现"改密 → 客户端重试 → 账号锁 15 分钟 + IP 被封"。0 = 关闭历史（回旧行为）。
+password_history_len = 10
+# 账号级兜底锁定：10 分钟窗口内失败多少次上锁 / 锁多久（秒）。1..=1000 / 1..=2592000。
+max_failed_attempts = 20
+lockout_secs = 900
+
+# 附加登录名（docs/architecture/security.md §2.2）：一个账号可以有多个登录名，都认证到
+# 主名（users.username，不可改不可删）、都投递到主名 INBOX；新增名可增可删，全局唯一。
+# 这里是**总数**上限（含主名，1..=10），默认 2 = 主名 + 1 个新增名。
+# 管理：rustmail user login-name <list|add|remove> <主名> [新名]
+max_login_names = 2
+
+[notify]
+# 入站拒收通知（docs/architecture/notifications.md）：被拒邮件在收件人 INBOX 里留一封
+# postmaster@<hostname> 的纯文本通知（绕过过滤器、后台投递、不改变 SMTP 应答）。
+# 出站失败由 DSN 覆盖，本段不重复。
+enabled = true
+# 每个收件人每小时最多几封通知；0 = 不限（上限 1000）
+max_per_hour = 10
+# 同一 (对端 IP, 信封发件人, 原因类别) 的去重窗口（秒）；0 = 不去重（上限 86400）
+cooldown_secs = 60
+# 收件箱不存在/无法确定收件人时，是否通知兜底账号（见下面的 admin_account）
+notify_admin = false
+# 4xx 临时拒绝是否也通知（默认关闭，避免与 DSN Action: delayed 重复）
+notify_temp_failures = false
+# 兜底收件账号（local-part，投到 <admin_account>@<hostname>）；默认 postmaster。
+# 生产若没有 postmaster 账号，改成已有管理员账号（如 "admin"）；账号不存在时静默 + 记指标。
+admin_account = "postmaster"
+
+[mailauth]
+# 入站 SPF/DKIM/DMARC 校验 + 出站 DKIM 签名（关闭时不读密钥、不查 DNS）
+# 注意：启用前必须先生成 DKIM 密钥（deploy/README.md §B），否则启动校验会报"私钥文件不存在"。
+# 模板默认关闭，保证配置开箱即可 `--check-config` 通过。
+enabled = false
+spf_enforce = true          # SPF fail 时回 550 5.7.23；false 只记录
+dmarc_enforce = false       # MVP 只记录 DMARC 结果
+dkim_verify = true
+# 超过 25MiB 的邮件跳过验签/签名（验签需整封入内存，防止并发大邮件顶破内存红线）
+max_verify_bytes = 26214400
+# SPF/DKIM/DMARC 单次 DNS 查询超时（毫秒，200..=10000）；慢 DNS 下限制单封等待
+dns_timeout_ms = 2000
+
+# 生产启用示例（先生成密钥）：
+# [[mailauth.dkim_keys]]
+# domain = "example.com"
+# selector = "default"
+# private_key_path = "/etc/rustmail/dkim/example.com.default.pem"
+
+# 自带域名（BYOD，docs/architecture/byod.md）
+# 用户自助提交自有域名 → TXT 验证 → 管理员审批 → active 后才收信/发信。
+# 关闭时 /api/me/domains* 与 /api/admin/domains* 一律 501，SMTP 行为与接入前一致。
+[byod]
+enabled = false
+max_domains_per_user = 1        # 1..=10（含未生效记录）
+verify_txt_prefix = "_rustmail-verify"   # TXT 记录名 <prefix>.<domain>
+RUSTMAIL_EOF
+            ;;
+        rustmail.service)
+            cat <<'RUSTMAIL_EOF'
+[Unit]
+Description=rustmail — Rust 邮件服务器（SMTP/IMAP/POP3 + 管理 API）
+Documentation=file:///opt/rustmail/docs/architecture/overview.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=rustmail
+Group=rustmail
+# 低端口（25/587/465/993/995）不需要 root：仅授予绑定特权端口的能力
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+
+ExecStart=/opt/rustmail/bin/rustmail --config /etc/rustmail/config.toml
+# glibc 每线程 arena 会保留已释放的 8-19MiB argon2 工作集；限制 arena 数把 RSS 压回去
+Environment=MALLOC_ARENA_MAX=2
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=30
+
+# ---- 安全硬化（docs/architecture/security.md §1）----
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/mail /var/spool/rustmail /var/lib/rustmail /etc/rustmail
+# 日志目录由 systemd 创建（不存在时 ReadWritePaths 会导致 226/NAMESPACE）
+LogsDirectory=rustmail
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+UMask=0077
+LimitNOFILE=65536
+
+# ---- 资源上限（内存红线兜底）----
+# 150MB 是 D3 硬上限；这里给 200MB 的 cgroup 上限作为最后防线（OOM 前先由应用层软限制降载）
+MemoryMax=200M
+TasksMax=4096
+
+# ---- 可观测 ----
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=rustmail
+
+[Install]
+WantedBy=multi-user.target
+RUSTMAIL_EOF
+            ;;
+        nginx-web.conf)
+            cat <<'RUSTMAIL_EOF'
+# nginx 只保留 web（ADR-0001）：80/443 上的现有 vhost + 管理面板反代 + MTA-STS 静态
+#
+# 邮件端口 25/587/465/993/995 由 rustmail 直接监听，nginx 不再包含 stream 邮件代理段
+# （旧 `nginx-stream.conf` 中的 smtp_inbound/smtp_submission/imap/pop3 upstream 全部移除）。
+
+# ---- 管理面板：https://mail.example.com/ → rustmail admin API ----
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name mail.example.com;
+
+    ssl_certificate     /etc/nginx/cert/mail.example.com.pem;
+    ssl_certificate_key /etc/nginx/cert/mail.example.com.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers off;
+
+    # 管理面板与 API（rustmail 只绑 127.0.0.1:8443，明文，回环可信）
+    location / {
+        proxy_pass http://127.0.0.1:8443;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        # 🔴 必须覆盖（不要用 $proxy_add_x_forwarded_for 追加）：应用在对端为回环时
+        # 信任 XFF 的**首项**（rustmail-web/src/reqctx.rs），追加会让外部请求自带的
+        # `X-Forwarded-For: <任意 IP>` 成为首项 → 绕过 /api/login 的 (用户名, IP)
+        # 锁定并伪造审计 IP（审计 D-1）。由 deploy/check-web-config.sh 断言防回归。
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 60s;
+        client_max_body_size 2m;   # 管理 API 不接受大文件
+    }
+
+    # Prometheus 指标只允许白名单（本机 scrap；如需外网再加鉴权）
+    location = /metrics {
+        allow 127.0.0.1;
+        allow ::1;
+        deny all;
+        proxy_pass http://127.0.0.1:8443;
+    }
+
+    # MTA-STS 策略（由 rustmail 生成到 /var/lib/rustmail/mta-sts/）
+    location = /.well-known/mta-sts.txt {
+        alias /var/lib/rustmail/mta-sts/mta-sts.txt;
+        default_type text/plain;
+        add_header Cache-Control "max-age=60";
+    }
+}
+
+# ---- mta-sts.<domain> 的独立 vhost（策略必须经 HTTPS 获取，RFC 8461 §3.3）----
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name mta-sts.mail.example.com mta-sts.example.com;
+
+    ssl_certificate     /etc/nginx/cert/mail.example.com.pem;   # 需证书含 mta-sts.* SAN
+    ssl_certificate_key /etc/nginx/cert/mail.example.com.key;
+
+    location = /.well-known/mta-sts.txt {
+        alias /var/lib/rustmail/mta-sts/mta-sts.txt;
+        default_type text/plain;
+        add_header Cache-Control "max-age=60";
+    }
+    location / { return 404; }
+}
+RUSTMAIL_EOF
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
 # 查找模板：仓库 deploy/ → 发布包 deploy/ → 下载的 raw 文件
 resolve_template() {
     local name=$1
@@ -1021,9 +1306,6 @@ resolve_template() {
             return 0
         fi
     done
-    if [[ "$DRY_RUN" -eq 1 ]]; then
-        return 1
-    fi
     if [[ -n "$RELEASE_VERSION" ]]; then
         ensure_work_dir
         mkdir -p -- "${TMP_WORK_DIR}/deploy"
@@ -1034,6 +1316,15 @@ resolve_template() {
             return 0
         fi
         warn "无法下载模板 ${name}（${url}）"
+    fi
+    # 兜底：用脚本内置模板，保证 --binary / 离线 / dry-run 场景也能走完
+    if embedded_template "$name" >/dev/null 2>&1; then
+        ensure_work_dir
+        mkdir -p -- "${TMP_WORK_DIR}/deploy"
+        embedded_template "$name" >"${TMP_WORK_DIR}/deploy/${name}"
+        TEMPLATE_FILE="${TMP_WORK_DIR}/deploy/${name}"
+        info "未找到 deploy/${name}，改用脚本内置模板（与发布包模板一致）"
+        return 0
     fi
     return 1
 }
@@ -1431,6 +1722,30 @@ step1_environment() {
             warn "非 Ubuntu/Debian 发行版：脚本按 systemd 通用流程执行，个别步骤（apt/ufw）需手工处理"
             ;;
     esac
+
+    # 依赖命令：缺了会在后面某一步以很晦涩的方式失败，先查出来
+    local missing=() cmd
+    for cmd in curl tar openssl sed awk grep find; do
+        command_exists "$cmd" || missing+=("$cmd")
+    done
+    if ((${#missing[@]})); then
+        warn "缺少依赖命令：${missing[*]}"
+        if [[ "$DRY_RUN" -eq 1 ]]; then
+            info "[dry-run] 实际安装会先尝试用包管理器安装上述命令"
+        elif command_exists apt-get; then
+            if confirm_yn "现在用 apt-get 安装这些依赖？" y; then
+                run_cmd apt-get update -qq || warn "apt-get update 失败，继续尝试安装"
+                run_cmd apt-get install -y "${missing[@]}" || die "安装依赖失败：${missing[*]}" 2
+                ok "依赖已安装：${missing[*]}"
+            else
+                die "缺少依赖命令，无法继续：${missing[*]}" 2
+            fi
+        else
+            die "缺少依赖命令且没有 apt-get：${missing[*]}" 2
+        fi
+    else
+        ok "依赖命令齐全（curl / tar / openssl 等）"
+    fi
 
     # systemd
     if systemd_available; then
@@ -2470,7 +2785,7 @@ ensure_tls_material() {
             fi
             ok "使用已有证书：${TLS_CERT}"
             if [[ "$EUID" -eq 0 && "$PREFIX_MODE" -eq 0 && "$DRY_RUN" -eq 0 ]] && command_exists sudo; then
-                if ! sudo -u "$SERVICE_USER" test -r "$TLS_CERT" || ! sudo -u "$SERVICE_USER" test -r "$TLS_KEY"; then
+                if ! as_service_user test -r "$TLS_CERT" || ! as_service_user test -r "$TLS_KEY"; then
                     warn "服务用户 ${SERVICE_USER} 读不到证书/私钥，启动会失败"
                     hint "修复：sudo chgrp ${SERVICE_GROUP} ${TLS_CERT} ${TLS_KEY} && sudo chmod 0640 ${TLS_KEY}"
                 fi
@@ -2551,7 +2866,7 @@ check_rustmail_config() {
     local out rc=0
     if [[ "$EUID" -eq 0 && "$PREFIX_MODE" -eq 0 ]]; then
         if command_exists sudo; then
-            out=$(sudo -u "$SERVICE_USER" "$BIN_PATH" --config "$CONFIG_FILE" --check-config --check-paths 2>&1) || rc=$?
+            out=$(as_service_user "$BIN_PATH" --config "$CONFIG_FILE" --check-config --check-paths 2>&1) || rc=$?
         else
             out=$(runuser -u "$SERVICE_USER" -- "$BIN_PATH" --config "$CONFIG_FILE" --check-config --check-paths 2>&1) || rc=$?
         fi
@@ -2661,7 +2976,7 @@ ensure_admin_user() {
     fi
     local has_user=0
     if [[ "$EUID" -eq 0 && "$PREFIX_MODE" -eq 0 ]] && command_exists sudo; then
-        out=$(sudo -u "$SERVICE_USER" "$BIN_PATH" user list --config "$CONFIG_FILE" 2>&1) || true
+        out=$(as_service_user "$BIN_PATH" user list --config "$CONFIG_FILE" 2>&1) || true
     else
         out=$("$BIN_PATH" user list --config "$CONFIG_FILE" 2>&1) || true
     fi
@@ -2680,7 +2995,7 @@ ensure_admin_user() {
 
     local rc=0
     if [[ "$EUID" -eq 0 && "$PREFIX_MODE" -eq 0 ]]; then
-        printf '%s\n' "$ADMIN_PASSWORD" | sudo -u "$SERVICE_USER" "$BIN_PATH" \
+        printf '%s\n' "$ADMIN_PASSWORD" | as_service_user "$BIN_PATH" \
             user add "$ADMIN_USER" --admin --config "$CONFIG_FILE" >/dev/null 2>>"${LOG_FILE:-/dev/null}" || rc=$?
     else
         printf '%s\n' "$ADMIN_PASSWORD" | "$BIN_PATH" \

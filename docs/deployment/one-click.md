@@ -344,6 +344,21 @@ bash install.sh --dry-run --yes --domain example.com --tls selfsigned
 | acme.sh 签发失败 | DNS API 凭据错误、域名未解析到本机、80 不通、Let's Encrypt 频率限制 |
 | 面板打不开 | nginx 未装/未 reload、443 被占、证书域名不匹配；见 [反向代理](reverse-proxy.md) |
 
+## 8.5 已验证的环境
+
+| 场景 | 结果 |
+|---|---|
+| Ubuntu 22.04 + systemd（容器内全新安装） | 安装 exit 0、`systemctl is-active` 为 active、`/api/health` 200、管理员创建成功、DKIM 0600、配置 0640 |
+| 同一环境 `--repair` 重跑 | exit 0，服务保持 active，配置与 DKIM 未被改写 |
+| 同一环境 `--uninstall` | exit 0，服务停止并禁用，`/opt/rustmail` 删除，配置与数据保留 |
+| Ubuntu 20.04（真实 VPS）`--dry-run` | exit 0，完整 9 步计划与 DNS 清单 |
+| 脱离仓库单独运行（`/tmp/install.sh`） | 自动使用脚本内置模板，流程不中断 |
+| 最小化镜像缺 `openssl` | Step 1 检测到并提示/安装依赖，不再在 DKIM 步骤才失败 |
+
+> 说明：脚本优先用发布包/仓库里的 `deploy/` 模板；找不到时（离线、只给 `--binary`、
+> 或 `curl | bash` 且没网）会退回**脚本内置的同内容模板**，保证流程不中断。
+> 以服务账号执行命令时优先 `sudo`，没有 `sudo` 的最小化镜像会自动退回 `runuser`。
+
 ## 9. 卸载
 
 ```bash
