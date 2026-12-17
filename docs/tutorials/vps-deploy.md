@@ -33,14 +33,14 @@ sudo hostnamectl set-hostname mail.example.com
 发布包是「二进制 + 配置示例 + systemd 单元 + nginx 模板」，服务器上不需要编译器。
 
 ```bash
-V=0.1.1
+V=0.1.2
 cd /tmp
 curl -LO https://github.com/awin-g/rustmail/releases/download/v${V}/rustmail-${V}-x86_64-linux-gnu.tar.gz
 curl -LO https://github.com/awin-g/rustmail/releases/download/v${V}/SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing
 tar xzf rustmail-${V}-x86_64-linux-gnu.tar.gz
 cd rustmail-${V}-x86_64-linux-gnu
-./bin/rustmail --version          # 期望 rustmail 0.1.1
+./bin/rustmail --version          # 期望 rustmail 0.1.2
 ```
 
 ### 2.1 用户与目录
@@ -247,7 +247,7 @@ sudo ss -ltnp | grep -E ':(25|587|465|993|995|8443)\b'
 
 # 4) 健康检查（匿名）
 curl -s http://127.0.0.1:8443/api/health
-# {"status":"ok","version":"0.1.1","hostname":"mail.example.com","uptime_secs":3}
+# {"status":"ok","version":"0.1.2","hostname":"mail.example.com","uptime_secs":3}
 
 # 5) 证书真的用上了
 echo QUIT | openssl s_client -connect 127.0.0.1:993 -servername mail.example.com 2>/dev/null \

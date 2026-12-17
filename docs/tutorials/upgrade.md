@@ -1,10 +1,10 @@
-# 教程：从 v0.1.0 升级到 v0.1.1（含回滚）
+# 教程：从 v0.1.1 升级到 v0.1.2（含回滚）
 
 !!! abstract "适合谁 / 需要多久 / 前置条件"
-    - **适合谁**：已经在跑 rustmail v0.1.0、要升到 v0.1.1 的运维。
+    - **适合谁**：已经在跑 rustmail v0.1.1、要升到 v0.1.2 的运维。
     - **需要多久**：10 分钟（其中重启停机数秒）。
     - **前置条件**：现有实例的 root/sudo；已完成一次可用的备份；磁盘剩余 ≥ 新二进制 + 队列余量。
-    - **做完的判定**：`rustmail --version` 是 0.1.1、五个邮件端口与面板都在、收发各测试一封正常，
+    - **做完的判定**：`rustmail --version` 是 0.1.2、五个邮件端口与面板都在、收发各测试一封正常，
       且随时能在 1 分钟内换回 v0.1.0。
 
 rustmail 是「单二进制 + 文件系统状态」：升级就是替换 `/opt/rustmail/bin/rustmail` 后重启，
@@ -44,10 +44,10 @@ sudo cp -a /etc/rustmail/config.toml /root/config.toml.bak
 新版本的变更点（新增/改名的配置键、schema 变化）以发布说明与
 [配置参考](../deployment/configuration.md) 为准，不要凭记忆升级。
 
-## 2. 下载并校验 v0.1.1
+## 2. 下载并校验 v0.1.2
 
 ```bash
-V=0.1.1
+V=0.1.2
 cd /tmp
 curl -LO https://github.com/awin-g/rustmail/releases/download/v${V}/rustmail-${V}-x86_64-linux-gnu.tar.gz
 curl -LO https://github.com/awin-g/rustmail/releases/download/v${V}/SHA256SUMS
@@ -55,7 +55,7 @@ sha256sum -c SHA256SUMS --ignore-missing
 tar xzf rustmail-${V}-x86_64-linux-gnu.tar.gz
 cd rustmail-${V}-x86_64-linux-gnu
 
-./bin/rustmail --version               # 期望 rustmail 0.1.1
+./bin/rustmail --version               # 期望 rustmail 0.1.2
 # 目标机 glibc 底线自检：最高 GLIBC 符号版本必须 ≤ 本机 glibc
 objdump -T bin/rustmail | grep -oP 'GLIBC_\K[0-9]+\.[0-9]+' | sort -Vu | tail -1
 ldd --version | head -1
@@ -76,7 +76,7 @@ sudo install -m 0755 bin/rustmail /opt/rustmail/bin/rustmail.new
 sudo sha256sum /opt/rustmail/bin/rustmail.new     # 与 sha256sum -c 的输出比对
 sudo mv /opt/rustmail/bin/rustmail.new /opt/rustmail/bin/rustmail
 
-# 3) 单元文件有变化时一并更新（v0.1.1 的包里有 deploy/rustmail.service）
+# 3) 单元文件有变化时一并更新（v0.1.2 的包里有 deploy/rustmail.service）
 sudo install -m 0644 deploy/rustmail.service /etc/systemd/system/rustmail.service
 sudo systemctl daemon-reload
 

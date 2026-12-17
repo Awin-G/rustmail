@@ -3,6 +3,35 @@
 本文件记录用户可见的变更。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.2] — 2026-12-18
+
+部署体验与文档站更新。
+
+### 新增
+
+- **交互式一键安装脚本** `deploy/install.sh`：9 步向导（环境检查 → 域名 → TLS →
+  管理员 → 路径 → 二进制 → 配置 → DKIM → systemd/nginx + 自检），每步五段式说明、
+  非法输入重问、系统修改前确认；支持 `--dry-run` / `--yes` / `--non-interactive` /
+  `--prefix`（免 root 测试）/ `--repair` / `--overwrite` / `--uninstall [--purge]`。
+  结束时打印 **DNS 配置清单**（A / MX / SPF / DKIM / DMARC + 可选 MTA-STS/TLS-RPT）、
+  PTR 与 25 端口提示、`dig` 验证命令与客户端参数。
+- **文档站改版**：GitHub Pages 落地页重做（暗色 Hero、内存圆环仪表盘、终端演示、
+  动效），新增「教程」区 5 篇（VPS 部署、客户端、BYOD、API 自动化、升级回滚）、
+  `deployment/one-click` 一键安装文档。
+- 发布包开始附带 `deploy/install.sh`（0755）；发布打包对缺失的部署模板容错。
+
+### 修复
+
+- `append_during_mailbox_rename_stays_consistent` 并发用例在慢机器/CI 上因调度抖动
+  误报：改为调度无关断言（并发期 acked > 0 + 改名后 20 次连续 APPEND 必成功）。
+- 安装脚本在最小化系统上的三个真实问题：缺 `openssl` 时在 DKIM 步骤才失败、
+  缺 `sudo` 时创建管理员失败、独立运行（无仓库模板）时找不到模板。
+
+### 升级说明
+
+- 从 0.1.1 升级：替换二进制与配置（新增部署模板时按需更新 systemd 单元 / nginx 模板），
+  计划任务与数据目录不变。详见 `docs/tutorials/upgrade.md`。
+
 ## [0.1.1] — 2026-12-10
 
 安全修复版本，建议所有 0.1.0 用户升级。

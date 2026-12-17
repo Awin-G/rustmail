@@ -609,7 +609,7 @@ valid_release_version() {
     if [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
         return 0
     fi
-    warn "版本号形如 0.1.1（不带 v 前缀）"
+    warn "版本号形如 0.1.2（不带 v 前缀）"
     return 1
 }
 
@@ -2364,7 +2364,7 @@ step6_download() {
         else
             info "查询最新发布版本……"
             if ! version=$(resolve_latest_version); then
-                die "无法从 ${RELEASE_BASE}/latest 解析最新版本；请用 --release <版本> 指定（如 --release 0.1.1）"
+                die "无法从 ${RELEASE_BASE}/latest 解析最新版本；请用 --release <版本> 指定（如 --release 0.1.2）"
             fi
         fi
     fi
@@ -3537,7 +3537,7 @@ rustmail 一键安装脚本 v${SCRIPT_VERSION}
   --public-ip <IPv4>       公网 IPv4（默认自动探测；DNS 清单用）
   --ipv6 <IPv6>            公网 IPv6（可选；DNS 清单用）
   --binary <文件>          使用本地二进制，不下载发布包
-  --release <版本>         指定发布版本（如 0.1.1；默认最新）
+  --release <版本>         指定发布版本（如 0.1.2；默认最新）
   --release-base <URL>     发布包下载前缀（镜像或自建 Gitea）
   --prefix <目录>           安装根目录前缀（测试用；不改系统服务，不需要 root）
   --skip-systemd           跳过 systemctl（测试用）

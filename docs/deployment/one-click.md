@@ -242,7 +242,7 @@ dig -x <服务器公网 IP> +short          # 期望输出 mail.example.com.
 | `--nginx` / `--no-nginx` | 强制安装 / 跳过 nginx 面板反代 |
 | `--public-ip <IPv4>` / `--ipv6 <IPv6>` | 手工指定公网地址（DNS 清单用；默认自动探测） |
 | `--binary <文件>` | 使用本地二进制，不下载发布包 |
-| `--release <版本>` | 指定发布版本（如 `0.1.1`；默认最新） |
+| `--release <版本>` | 指定发布版本（如 `0.1.2`；默认最新） |
 | `--release-base <URL>` | 发布包下载前缀（镜像 / 自建 Gitea） |
 | `--prefix <目录>` | 安装根目录前缀（**测试用**，不碰系统服务，不需要 root） |
 | `--skip-systemd` | 跳过 systemctl 调用（测试用） |

@@ -24,7 +24,7 @@ hide:
 
     ```bash
     # glibc ≥ 2.31，x86_64；发布包含二进制、配置示例、systemd 单元与 nginx 模板
-    V=0.1.1
+    V=0.1.2
     curl -LO https://github.com/awin-g/rustmail/releases/download/v${V}/rustmail-${V}-x86_64-linux-gnu.tar.gz
     curl -LO https://github.com/awin-g/rustmail/releases/download/v${V}/SHA256SUMS
     sha256sum -c SHA256SUMS --ignore-missing
@@ -95,7 +95,7 @@ hide:
 | 让 Thunderbird / Outlook / 手机连上 | [教程：客户端配置](tutorials/client-setup.md) |
 | 把自己的域名接进来（BYOD） | [教程：自带域名](tutorials/byod.md) |
 | 用 REST API 建用户、加别名、导过滤器、查队列 | [教程：API 自动化](tutorials/api-automation.md) |
-| 从 v0.1.0 升到 v0.1.1（含回滚） | [教程：升级与回滚](tutorials/upgrade.md) |
+| 从 v0.1.1 升到 v0.1.2（含回滚） | [教程：升级与回滚](tutorials/upgrade.md) |
 | 逐项查配置字段与默认值 | [配置参考](deployment/configuration.md) |
 | 理解内部设计（存储 / 队列 / 内存 / 安全） | [架构总览](architecture/index.md) |
 | 核对协议合规性与 RFC 条文 | [协议合规总览](protocols/index.md) |
