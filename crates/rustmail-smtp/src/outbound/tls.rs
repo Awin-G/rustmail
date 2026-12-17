@@ -60,7 +60,10 @@ pub fn client_config(trust: TlsTrust) -> Result<Arc<ClientConfig>, TlsError> {
     if added == 0 {
         return Err(TlsError::NoSystemRoots);
     }
-    let config = ClientConfig::builder()
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|err| TlsError::Rustls(err.to_string()))?
         .with_root_certificates(store)
         .with_no_client_auth();
     Ok(Arc::new(config))

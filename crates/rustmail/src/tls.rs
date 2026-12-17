@@ -133,9 +133,13 @@ impl Tls {
         }
         resolver.state.store(Arc::new(map));
 
-        let mut cfg = ServerConfig::builder()
-            .with_no_client_auth()
-            .with_cert_resolver(resolver.clone());
+        let mut cfg = ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .map_err(|e| anyhow::anyhow!("rustls 配置失败: {e}"))?
+        .with_no_client_auth()
+        .with_cert_resolver(resolver.clone());
         // 邮件协议不需要 ALPN；管理面 HTTPS 的 ALPN 由 nginx 协商（ADR-0001）。
         cfg.ignore_client_order = false;
         Ok(cfg)
