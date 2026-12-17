@@ -75,8 +75,6 @@ fn locks_after_five_failures_in_window() {
     let db = dir.path().join("rustmail.db");
     let store = open_fast(&db);
     store.create_user("carol", "password 1234").unwrap();
-    let before = now();
-
     for attempt in 1..MAX_FAILED_ATTEMPTS {
         assert_eq!(
             store.authenticate("carol", "wrong password").unwrap(),
@@ -85,13 +83,17 @@ fn locks_after_five_failures_in_window() {
         );
         assert_eq!(lock_state(&db, "carol").0, attempt);
     }
+    // 锁定时长从「触发锁定的那一刻」起算；慢机器上 20 次失败本身可能耗时数秒，
+    // 所以窗口用最后一次尝试前后的时间戳夹逼，而不是整个测试开始时的时间。
+    let before_lock = now();
     let until = assert_locked(store.authenticate("carol", "wrong password").unwrap());
+    let after_lock = now();
     let (attempts, locked_until) = lock_state(&db, "carol");
     assert_eq!(attempts, MAX_FAILED_ATTEMPTS);
     assert_eq!(locked_until, Some(until));
     assert!(
-        until >= before + LOCKOUT_SECS - 2 && until <= before + LOCKOUT_SECS + 2,
-        "锁定时长应约 {LOCKOUT_SECS}s，实际 until={until} before={before}"
+        until >= before_lock + LOCKOUT_SECS - 2 && until <= after_lock + LOCKOUT_SECS + 2,
+        "锁定时长应约 {LOCKOUT_SECS}s，实际 until={until} before_lock={before_lock} after_lock={after_lock}"
     );
 }
 

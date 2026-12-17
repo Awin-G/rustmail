@@ -348,9 +348,10 @@ fn lockout_secs_comes_from_config() {
         },
         other => panic!("期望 BadCredentials，实际 {other:?}"),
     };
+    let after = now();
     assert!(
-        until >= before + 60 - 2 && until <= before + 60 + 2,
-        "锁定时长应约 60s，实际 until={until} before={before}"
+        until >= before + 60 - 2 && until <= after + 60 + 2,
+        "锁定时长应约 60s，实际 until={until} before={before} after={after}"
     );
 }
 
