@@ -28,6 +28,8 @@
 | 995 | 隐式 TLS | nginx（终结）→ 明文转发 10995 | 后端必须知道"这是受信明文链路"，否则会错误地宣告 `STLS`/拒绝 `USER`/`PASS` |
 | 110 | 明文 + `STLS` | Rust（`tokio` + `rustls`） | 与 IMAP 的 143 对齐 |
 
+> 隐式 TLS 端口（995）：会话建连即 `secure=true`，`CAPA` **不宣告** `STLS`、`STLS` 回 `-ERR`（不会二层 TLS）；明文 110 仍按 `§5.2` 通告并支持 `STLS`（安全审计 M-1）。
+
 | 项 | 要求 | RFC | 实现要点 |
 |---|---|---|---|
 | 行结束 | 命令与应答均以 `CRLF` 结束 | §3 | 只认 `\r\n`；裸 `\n` → `-ERR` |
@@ -147,6 +149,7 @@ STLS            # 仅明文连接且未升级时出现
 
 - **MUST**：仅 AUTHORIZATION；**实现 `STLS` 就必须实现 `CAPA` 扩展机制**（`RFC 2595 §4` 明文要求）；应答 `+OK` 之后立刻开始 TLS 握手；成功后仍在 AUTHORIZATION；客户端在握手完成前不得发命令。
 - **Rust 要点**：与 IMAP `STARTTLS`（`imap-core.md §7.4`）共用同一套 `upgrade_tls()`；能力串随 TLS 状态重算（TLS 后不再宣告 `STLS`，且 `USER`/`PASS` 始终可用——POP3 没有 `LOGINDISABLED` 概念）；握手前**必须**清空明文读缓冲。
+- **隐式 TLS（995）**：会话从建连起即视为已 TLS（`serve_secure_connection`），`CAPA` 不宣告 `STLS`、`STLS` 命令回 `-ERR`，不接受二层 TLS（安全审计 M-1）。
 - **验收**：`CAPA` 含 `STLS` → `STLS` → `+OK` → TLS 握手 → `CAPA` 不含 `STLS`；TRANSACTION 下 `STLS` → `-ERR`。
 
 ### 5.3 `AUTH`（SASL，`RFC 5034`）
@@ -369,6 +372,7 @@ STLS            # 仅明文连接且未升级时出现
 | 会话空闲超时 | ≥ 10 分钟（实现 10 分钟） | 关闭，**不提交删除** | `§3` 强制 |
 | 认证失败计数 | 5 次/10 分钟 | `-ERR [AUTH]` + 延迟 + 断开 | 与 IMAP 共用限流器 |
 | 并发 POP3 会话 | 1/用户（排他） | `-ERR [IN-USE]` | `§6` 排他锁 |
+| 每来源 IP 并发连接 | `[limits] max_connections_per_ip`（默认 64，每监听器独立计数） | 明文 110 写 `-ERR too many connections` 后关闭；隐式 TLS 995 在握手前直接关闭 TCP；连接结束/握手失败/panic 立即释放计数 | 防单 IP 占满全局 `max_connections`（安全审计 M-2） |
 
 **内存预算**：2000 个空闲 POP3 连接 ×（8 KiB 读 + ~1 KiB 会话）≈ 18 MiB；与 IMAP 合计仍须守住 100MB 目标（`docs/internal/decisions.md` D3）。
 

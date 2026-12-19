@@ -103,6 +103,7 @@ nav:
   - 开始使用:
       - 概览: getting-started/index.md
       - 快速开始（本地试跑）: getting-started/quickstart.md
+      - 和其他邮件服务器对比: getting-started/comparison.md
       - 第三方客户端兼容性验证: getting-started/clients.md
   - 教程:
       - 教程总览: tutorials/index.md
@@ -113,6 +114,7 @@ nav:
       - 从 v0.1.0 升级到 v0.1.1: tutorials/upgrade.md
   - 部署:
       - 一键安装（推荐）: deployment/one-click.md
+      - Docker 部署: deployment/docker.md
       - 部署总览: deployment/index.md
       - 系统要求: deployment/requirements.md
       - 构建: deployment/build.md

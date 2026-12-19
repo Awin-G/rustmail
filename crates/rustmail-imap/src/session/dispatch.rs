@@ -248,12 +248,14 @@ impl Session {
     }
 
     async fn cmd_starttls(&mut self, tag: &[u8]) -> Result<Outcome, ImapError> {
-        let Some(upgrader) = self.tls_upgrader.clone() else {
-            return Err(ImapError::Bad(BadReason::Unsupported("STARTTLS")));
-        };
+        // 隐式 TLS 会话（993）或已升级的连接：先于取升级器拒绝，保证任何情况下
+        // 都不会进入第二次 TLS 握手（`RFC 2595 §4`：TLS 内不得再协商 TLS）。
         if self.tls_active {
             return Err(ImapError::Bad(BadReason::WrongState("STARTTLS")));
         }
+        let Some(upgrader) = self.tls_upgrader.clone() else {
+            return Err(ImapError::Bad(BadReason::Unsupported("STARTTLS")));
+        };
         self.io.put_bytes(tag);
         self.io.put_str(" OK Begin TLS negotiation now\r\n");
         self.io

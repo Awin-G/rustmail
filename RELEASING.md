@@ -46,25 +46,38 @@ git push origin main --tags
 
 ## 3. CI 自动完成的事
 
-1. 安装 Rust stable 与 zig；
-2. `cd web && npm ci && npm run build`（把真实面板产物嵌入二进制）；
-3. `./deploy/build-for-prod.sh` 用 zig 编译 `x86_64-unknown-linux-gnu.2.31`，
-   并校验产物不要求高于 glibc 2.31 的符号；
-4. 打包 `rustmail-vX.Y.Z-x86_64-linux-gnu.tar.gz`（二进制、配置示例、systemd 单元、
-   nginx 模板、README、LICENSE、CHANGELOG）；
+1. 安装 Rust stable（含两架构标准库）与 zig；
+2. `cd web && npm ci && npm test && npm run build && npm run size`（把真实面板产物嵌入二进制）；
+3. 矩阵构建 `x86_64` 与 `aarch64`：`./deploy/build-for-prod.sh --arch <arch>` 用 zig 编译
+   `<arch>-linux-gnu.2.31`，并校验 ELF 架构与 GLIBC 符号上限（≤ 2.31）；
+   x86_64 job 额外跑 `cargo test --workspace --locked`；
+4. 每个架构打包 `rustmail-X.Y.Z-<arch>-linux-gnu.tar.gz`（二进制、README、LICENSE、
+   CHANGELOG、配置示例、systemd 单元、nginx 模板、`deploy/install.sh` 0755、
+   可选 fail2ban 模板）；
    > 待补：`DEPENDENCIES.md` 与第三方许可证文本尚未打进发布包，见 `DEPENDENCIES.md` 末节。
-5. 生成 `SHA256SUMS`，创建 GitHub Release 并挂上产物。
+5. `publish` job 汇总两个架构的 `SHA256SUMS-<arch>` 为 `SHA256SUMS`，`sha256sum -c`
+   二次校验后创建 GitHub Release 并挂上产物；
+6. `.github/workflows/docker.yml` 在同一个 tag 上构建并推送 `ghcr.io/awin-g/rustmail`
+   （amd64 + arm64；首次发布后需在 Packages 设置里把包可见性设为 Public）。
 
 ## 4. 发布后验证
 
 下载产物并在**干净的 Linux 环境**中验证：
 
 ```bash
-tar xzf rustmail-v0.2.0-x86_64-linux-gnu.tar.gz
+V=0.2.0
+for ARCH in x86_64 aarch64; do
+  curl -LO "https://github.com/awin-g/rustmail/releases/download/v${V}/rustmail-${V}-${ARCH}-linux-gnu.tar.gz"
+done
+curl -LO "https://github.com/awin-g/rustmail/releases/download/v${V}/SHA256SUMS"
 sha256sum -c SHA256SUMS
-./rustmail --version
-./rustmail --check-config --config deploy/config.example.toml
-objdump -T ./rustmail | grep -oP 'GLIBC_\K[0-9]+\.[0-9]+' | sort -Vu | tail -1   # ≤ 2.31
+tar xzf rustmail-${V}-x86_64-linux-gnu.tar.gz
+./rustmail-${V}-x86_64-linux-gnu/bin/rustmail --version                 # rustmail 0.2.0
+./rustmail-${V}-x86_64-linux-gnu/bin/rustmail --check-config \
+  --config rustmail-${V}-x86_64-linux-gnu/deploy/config.example.toml
+readelf -V ./rustmail-${V}-x86_64-linux-gnu/bin/rustmail \
+  | grep -oP 'GLIBC_\K[0-9]+\.[0-9]+' | sort -Vu | tail -1             # ≤ 2.31
+# aarch64 包在 arm64 主机上同样跑 --version；发布后另核对 install.sh 自动选包
 ```
 
 - [ ] 在 `docs/deployment/install.md` 的路径上走一遍安装与首次启动。

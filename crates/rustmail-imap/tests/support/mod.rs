@@ -10,7 +10,7 @@ use std::time::Duration;
 use rustmail_imap::auth::{
     AuthError, AuthIdentity, Authenticator, Credentials, TlsError, TlsUpgrader,
 };
-use rustmail_imap::serve::{ConnectionContext, serve_connection};
+use rustmail_imap::serve::{ConnectionContext, serve_connection, serve_secure_connection};
 use rustmail_imap::session::{EventBus, ServerConfig, Shutdown};
 use rustmail_imap::transport::PlainStream;
 use rustmail_store::{Store, StoreOptions, StoreRegistry};
@@ -134,10 +134,34 @@ impl TestServer {
 
     /// 建会话但不读问候（测试原始字节用）。
     pub async fn connect_raw(&self) -> DuplexClient {
-        self.spawn_client(self.config()).await
+        self.spawn_client_with(self.config(), false).await
+    }
+
+    /// 建一个隐式 TLS 会话（调用 [`serve_secure_connection`]，已读掉问候）。
+    ///
+    /// 用于模拟 993：连接在进入会话前已由监听器完成 TLS 握手，会话初始即
+    /// `tls_active = true`，不宣告/不接受 `STARTTLS`。
+    pub async fn connect_secure(&self) -> DuplexClient {
+        self.connect_secure_with(self.config()).await
+    }
+
+    /// 指定配置建隐式 TLS 会话（已读掉问候）。
+    pub async fn connect_secure_with(&self, config: Arc<ServerConfig>) -> DuplexClient {
+        let mut client = self.spawn_client_with(config, true).await;
+        let greeting = client.read_line().await;
+        assert!(
+            greeting.starts_with("* OK [CAPABILITY "),
+            "问候必须带 CAPABILITY: {greeting:?}"
+        );
+        client.greeting = greeting;
+        client
     }
 
     async fn spawn_client(&self, config: Arc<ServerConfig>) -> DuplexClient {
+        self.spawn_client_with(config, false).await
+    }
+
+    async fn spawn_client_with(&self, config: Arc<ServerConfig>, secure: bool) -> DuplexClient {
         let (server_side, client_side) = tokio::io::duplex(128 * 1024);
         let context = ConnectionContext {
             config,
@@ -149,7 +173,12 @@ impl TestServer {
         let shutdown = Arc::new(Shutdown::new());
         tokio::spawn(async move {
             let stream: Box<dyn PlainStream> = Box::new(server_side);
-            let _ = serve_connection(stream, context, "127.0.0.1:0".to_string(), shutdown).await;
+            let result = if secure {
+                serve_secure_connection(stream, context, "127.0.0.1:0".to_string(), shutdown).await
+            } else {
+                serve_connection(stream, context, "127.0.0.1:0".to_string(), shutdown).await
+            };
+            let _ = result;
         });
         Client::new(client_side)
     }

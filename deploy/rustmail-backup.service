@@ -1,0 +1,53 @@
+# rustmail 备份服务（由 rustmail-backup.timer 触发；也可手工 systemctl start）
+#
+# 安装：
+#   sudo install -m 0755 deploy/backup.sh /usr/local/sbin/rustmail-backup.sh
+#   sudo install -m 0644 deploy/rustmail-backup.service /etc/systemd/system/rustmail-backup.service
+#   sudo install -m 0644 deploy/rustmail-backup.timer   /etc/systemd/system/rustmail-backup.timer
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now rustmail-backup.timer
+#
+# 说明：脚本默认备份到 /var/backups/rustmail，保留最近 7 份；如需改目标/保留份数，
+# 在 ExecStart 追加 --target/--keep/--include-spool（详见 docs/deployment/backup-restore.md）。
+# 备份脚本不 stop/start rustmail：SQLite 用在线 .backup，Maildir 读 cur/new 快照。
+
+[Unit]
+Description=rustmail 数据备份（/etc/rustmail、/var/lib/rustmail、/var/mail）
+Documentation=https://awin-g.github.io/rustmail/deployment/backup-restore/
+After=local-fs.target
+Wants=local-fs.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/local/sbin/rustmail-backup.sh
+TimeoutStartSec=2h
+UMask=0077
+
+# 备份通常吃 I/O 但不吃 CPU；放到空闲调度，避免影响收发信。
+Nice=10
+IOSchedulingClass=idle
+IOSchedulingPriority=7
+
+# ---- 沙箱 ----
+# root 运行是因为要读 /etc/rustmail（0700 rustmail）与 /var/mail；只读 /etc、/usr、/boot，
+# /var 保持可写（SQLite 在线备份需要访问 WAL/共享内存，目标目录在 /var/backups/rustmail）。
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+
+# ---- 可观测 ----
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=rustmail-backup

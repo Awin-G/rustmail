@@ -137,7 +137,14 @@ impl App {
         )
         .with_max_message_size(cfg.limits.max_message_size)
         .with_store_options(build_store_options(cfg))
-        .with_relay_authenticated(false);
+        .with_relay_authenticated(false)
+        // 安全审计 M-8：spool（出站队列 + DATA 临时文件）磁盘上限（MiB → 字节）。
+        .with_max_spool_bytes(cfg.limits.max_spool_mib.saturating_mul(1024 * 1024))
+        // 安全审计 M-3：25 端口每 IP 未知收件人探测窗口/阈值。
+        .with_rcpt_probe(
+            cfg.limits.rcpt_probe_threshold,
+            cfg.limits.rcpt_probe_window_secs,
+        );
 
         // 邮件认证（SPF/DKIM/DMARC + 出站签名）：配置未启用时不读密钥、不查 DNS
         let mailauth_resolver: Arc<dyn rustmail_smtp::mailauth::DnsResolver> = Arc::new(
@@ -303,6 +310,7 @@ impl App {
     pub async fn run(self: Arc<Self>, cfg: &rustmail_core::Config) -> anyhow::Result<()> {
         let limits = ServeLimits {
             max_connections: cfg.limits.max_connections,
+            max_connections_per_ip: cfg.limits.max_connections_per_ip,
             shutdown_grace: Duration::from_secs(30),
         };
         let stats = Arc::new(ServeStats::default());
@@ -410,8 +418,18 @@ impl App {
             let shutdown = Arc::new(ImapShutdown::new());
             let stop = self.subscribe();
             let max_conns = cfg.limits.max_connections;
+            let max_conns_per_ip = cfg.limits.max_connections_per_ip;
             tasks.push(tokio::spawn(async move {
-                serve_imaps(listener, acceptor, ctx, shutdown, stop, max_conns).await
+                serve_imaps(
+                    listener,
+                    acceptor,
+                    ctx,
+                    shutdown,
+                    stop,
+                    max_conns,
+                    max_conns_per_ip,
+                )
+                .await
             }));
         }
 
@@ -423,6 +441,7 @@ impl App {
             let pop3_cfg = Arc::new(rustmail_pop3::ServerConfig {
                 server_name: cfg.server.hostname.clone(),
                 max_connections: cfg.limits.max_connections,
+                max_connections_per_ip: cfg.limits.max_connections_per_ip,
                 idle_timeout: Duration::from_secs(cfg.limits.idle_timeout_secs),
                 auth_delay: Duration::from_millis(250),
                 ..Default::default()
@@ -680,8 +699,13 @@ impl App {
 fn imap_server_config(cfg: &rustmail_core::Config) -> ImapConfig {
     ImapConfig {
         server_name: cfg.server.hostname.clone(),
-        allow_plaintext_login: true,
+        // 应用只监听 993 隐式 TLS（`serve_imaps` 用 `serve_secure_connection`，会话初始
+        // `tls_active=true`，`LOGIN`/`AUTHENTICATE` 不受本开关限制，CAPABILITY 也不含
+        // `STARTTLS`/`LOGINDISABLED`）；把明文登录关掉，防止未来误接明文监听器时默认
+        // 允许明文口令（安全审计 M-1）。
+        allow_plaintext_login: false,
         max_connections: cfg.limits.max_connections,
+        max_connections_per_ip: cfg.limits.max_connections_per_ip,
         idle_timeout: Duration::from_secs(cfg.limits.idle_timeout_secs),
         append_limit: cfg.limits.max_message_size,
         per_connection_memory_kib: cfg.limits.per_connection_memory_kib,
@@ -992,16 +1016,34 @@ async fn serve_imaps(
     shutdown: Arc<ImapShutdown>,
     mut stop: watch::Receiver<bool>,
     max_connections: usize,
+    max_connections_per_ip: usize,
 ) -> anyhow::Result<()> {
     let sem = Arc::new(tokio::sync::Semaphore::new(max_connections.max(1)));
+    // 安全审计 M-2：每来源 IP 连接上限（在 TLS 握手前计数；permit 随连接 task
+    // 生命周期释放，握手失败/panic/abort 都会归还）。隐式 TLS 端口在握手前不能
+    // 明文发送 `* BYE`，超限时直接干净关闭 TCP。
+    let per_ip = Arc::new(rustmail_imap::serve::PerIpLimiter::new(
+        max_connections_per_ip,
+    ));
     let mut tasks: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
     loop {
         tokio::select! {
             _ = stop.changed() => break,
             accepted = listener.accept() => {
                 let (stream, peer) = accepted.context("IMAP accept 失败")?;
+                let Some(ip_permit) = per_ip.try_acquire(peer.ip()) else {
+                    tracing::warn!(
+                        ?peer,
+                        ip = %peer.ip(),
+                        limit = per_ip.limit(),
+                        "IMAP 单 IP 连接数达上限，拒绝（993 隐式 TLS 握手前关闭）"
+                    );
+                    drop(stream);
+                    continue;
+                };
                 let Ok(permit) = sem.clone().try_acquire_owned() else {
                     tracing::warn!(?peer, "IMAP 连接数达上限，拒绝");
+                    drop(ip_permit);
                     drop(stream);
                     continue;
                 };
@@ -1011,11 +1053,16 @@ async fn serve_imaps(
                 let conns = crate::metrics::conn_gauge();
                 conns.inc();
                 tasks.spawn(async move {
+                    // 先声明 per-IP、后声明全局：Drop 逆序，先还全局名额、再还 per-IP，
+                    // 避免"已占 per-IP 却因全局名额未还而被全局拒绝"的极短窗口。
+                    let _ip_permit = ip_permit;
                     let _permit = permit;
                     match acceptor.accept(stream).await {
                         Ok(tls) => {
                             let peer_label = peer.ip().to_string();
-                            if let Err(e) = rustmail_imap::serve::serve_connection(
+                            // 993 隐式 TLS：会话初始即 `tls_active=true`（安全审计 M-1：
+                            // 不宣告/不接受 STARTTLS，也不进入二层 TLS）。
+                            if let Err(e) = rustmail_imap::serve::serve_secure_connection(
                                 Box::new(tls),
                                 ctx,
                                 peer_label,

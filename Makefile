@@ -9,7 +9,7 @@ WEB        := web
 DOCS_VENV  ?= $(HOME)/.cache/tmp/rustmail-docs-venv
 
 .DEFAULT_GOAL := help
-.PHONY: help fmt fmt-check clippy test doc check build release web web-install docs docs-install docs-serve clean
+.PHONY: help fmt fmt-check clippy test doc check build release release-arm64 web web-install docs docs-install docs-serve clean
 
 help: ## 显示可用目标
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -34,8 +34,11 @@ check: fmt-check clippy test doc ## 合并前完整门禁（与 CI 同款）
 build: ## Debug 构建整个 workspace
 	$(CARGO) build --workspace --locked
 
-release: ## 生产构建：zig + glibc 2.31，产物在 target/prod-glibc231/release/
+release: ## 生产构建（x86_64）：zig + glibc 2.31，产物在 target/prod-glibc231/release/
 	./deploy/build-for-prod.sh
+
+release-arm64: ## 生产构建（aarch64）：zig 交叉编译，产物在 target/prod-glibc231-aarch64/release/
+	./deploy/build-for-prod.sh --arch aarch64
 
 web-install: ## 安装前端依赖
 	cd $(WEB) && npm ci

@@ -270,7 +270,11 @@ async fn submission_authenticated_send_uses_esmtpsa_and_delivers_locally() {
     assert!(harness.expect_code(250).await.starts_with("250 2.1.0"));
     harness.send_line("RCPT TO:<bob@example.com>").await;
     assert!(harness.expect_code(250).await.starts_with("250 2.1.5"));
-    let reply = send_data(&mut harness, "Subject: from alice\r\n\r\nhi bob\r\n").await;
+    let reply = send_data(
+        &mut harness,
+        "From: alice@example.com\r\nSubject: from alice\r\n\r\nhi bob\r\n",
+    )
+    .await;
     assert!(reply.starts_with("250 2.0.0"), "{reply}");
     harness.quit().await;
 
@@ -309,7 +313,11 @@ async fn submission_rejects_sender_not_owned_by_account_but_allows_alias_domains
     );
     harness.send_line("RCPT TO:<bob@example.com>").await;
     assert!(harness.expect_code(250).await.starts_with("250 2.1.5"));
-    let reply = send_data(&mut harness, "Subject: alias\r\n\r\nx\r\n").await;
+    let reply = send_data(
+        &mut harness,
+        "From: sales@mail.example.com\r\nSubject: alias\r\n\r\nx\r\n",
+    )
+    .await;
     assert!(reply.starts_with("250 2.0.0"));
     harness.quit().await;
 
@@ -330,7 +338,11 @@ async fn submission_external_recipient_is_enqueued_to_spool_with_meta() {
     assert!(harness.expect_code(250).await.starts_with("250 2.1.0"));
     harness.send_line("RCPT TO:<friend@example.org>").await;
     assert!(harness.expect_code(250).await.starts_with("250 2.1.5"));
-    let reply = send_data(&mut harness, "Subject: outbound\r\n\r\nexternal body\r\n").await;
+    let reply = send_data(
+        &mut harness,
+        "From: alice@example.com\r\nSubject: outbound\r\n\r\nexternal body\r\n",
+    )
+    .await;
     assert!(
         reply.starts_with("250 2.0.0 Ok: queued as "),
         "外部收件人成功必须返回队列 ID: {reply}"
@@ -528,7 +540,11 @@ async fn mixed_local_and_external_recipients_deliver_and_queue() {
     harness.send_line("RCPT TO:<friend@example.org>").await;
     assert!(harness.expect_code(250).await.starts_with("250 2.1.5"));
 
-    let reply = send_data(&mut harness, "Subject: mixed\r\n\r\nboth\r\n").await;
+    let reply = send_data(
+        &mut harness,
+        "From: alice@example.com\r\nSubject: mixed\r\n\r\nboth\r\n",
+    )
+    .await;
     assert!(reply.starts_with("250 2.0.0 Ok: queued as "), "{reply}");
     harness.quit().await;
 

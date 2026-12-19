@@ -1,6 +1,6 @@
 # 安全设计（公网暴露服务 / 未来账号权利中心）
 
-- 状态：已实现（0.1.0）
+- 状态：已实现（0.1.0；0.2.0 安全收口 M-1/M-2/M-3/M-8/M-9/M-12 见 `docs/internal/security-fixes-0.2.md`）
 - 关联：D2（健壮性优先）、D13（非 root）、ADR-0001、审计高危害项
 
 ## 1. 进程与权限
@@ -17,22 +17,57 @@ PrivateTmp=yes
 PrivateDevices=yes
 ProtectSystem=strict
 ProtectHome=yes
-ReadWritePaths=/var/mail /var/spool/rustmail /var/lib/rustmail /var/log/rustmail /etc/rustmail
+ReadWritePaths=/var/mail /var/spool/rustmail /var/lib/rustmail /etc/rustmail
+LogsDirectory=rustmail
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+RestrictRealtime=yes
+RemoveIPC=yes
+ProtectProc=invisible
+ProcSubset=pid
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 RestrictNamespaces=yes
+RestrictSUIDSGID=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
 SystemCallArchitectures=native
+UMask=0077
 LimitNOFILE=65536
 ```
 
 - 只监听必要端口；管理 API 只绑 `127.0.0.1`。
 - 数据目录 `0700`、密钥 `0600`、spool `0700`。
 - 所有文件路径做规范化 + 越界校验（审计发现：用户名含 `..` 可穿越 maildir_base）。
+- **M-12（2026-12-19）**：systemd 单元补齐 `ProtectKernelLogs`、`RemoveIPC`、`RestrictRealtime`、
+  `ProtectProc=invisible`、`ProcSubset=pid`，并在 `@system-service` 白名单外追加
+  `~@privileged @resources` 拒绝列表（`SystemCallErrorNumber=EPERM`）；`systemd-analyze verify`
+  通过，`systemd-analyze security --offline=yes` 暴露评分 **2.1 → 1.4**（OK）；回归断言见
+  `crates/rustmail/src/deploy_tests.rs`（`cargo test -p rustmail deploy_tests`）。
+  `RemoveIPC` 安全依据：服务不使用 SysV sem/shm/msg，SQLite 走 `fcntl` 文件锁 + WAL，tokio 走
+  futex/epoll；`ProtectProc`/`ProcSubset` 安全依据：应用只读 `/proc/self/status` 的 VmRSS
+  （`crates/rustmail-admin/src/stats.rs`），`/proc/meminfo` 等不依赖；`@privileged @resources`
+  拒绝依据：代码无 `libc::`、无子进程 `Command`、无 chown/切身份/`setrlimit`。
+- **刻意不启用 `PrivateUsers=yes`**（残余风险）：服务需在宿主机网络命名空间绑定 25/587/465/993/995；
+  开启 `PrivateUsers` 后 `CAP_NET_BIND_SERVICE` 只在子 user namespace 生效，宿主机网络命名空间里
+  `bind(<1024)` 会 `EACCES`（本机 systemd 262 临时单元实测，见 `deploy/rustmail.service` 注释）。
+  若未来改为高端口 + 端口转发，再评估启用。
+- **出站网络不设白名单**（残余风险）：MTA 必须能向任意 MX 的 25/465/587 出站并做 DNS 查询，
+  无法用 `IPAddressAllow=` 收紧；出站能力依靠最小化进程权限、`RestrictAddressFamilies` 与
+  协议侧限速/队列上限约束。
+- 评分剩余项（1.4）：`PrivateNetwork`/`IPAddressDeny`（出站/入站模型限制）、`PrivateUsers`
+  （低端口绑定，见上）、`AmbientCapabilities`/`CapabilityBoundingSet=CAP_NET_BIND_SERVICE`
+  （低端口必需）、`RestrictAddressFamilies` 的 AF_INET/AF_INET6/AF_UNIX（功能必需）、
+  `DeviceAllow=char-rtc:r`（`ProtectClock` 隐含）、`RootDirectory`（不适用）；
+  上线前仍建议在 staging 用生产二进制实跑一次低端口绑定/收发/DNS/SQLite/日志冒烟。
+  注：`deploy/install.sh` 内嵌了一份 unit 模板（不在本项写入范围），需由安装脚本负责方同步
+  上述新增指令，否则经由 `install.sh` 安装的生产单元不会带 M-12 新项。
 
 ## 2. 认证
 
@@ -197,6 +232,10 @@ LimitNOFILE=65536
 ## 3. 传输安全
 
 - 25：机会式 STARTTLS；587：强制 TLS；465/993/995：隐式 TLS（rustls）。
+- **隐式 TLS 端口从建连起即视为已加密**（2026-12-19 安全审计 M-1）：993 IMAP 会话初始
+  `tls_active=true`，greeting/`CAPABILITY` 不宣告 `STARTTLS`，发 `STARTTLS` 回 tagged `BAD`；
+  995 POP3 不宣告 `STLS`、`STLS` 回 `-ERR`；不会接受"二层 TLS"。明文会话（含测试/未来的
+  143/110）仍按 RFC 2595 通告并支持 STARTTLS/STLS，升级后不再通告。
 - 只允许 TLS 1.3 + TLS 1.2 AEAD；禁用压缩、重协商；安全重协商不支持。
 - 证书热加载（SIGHUP）；过期前 14 天告警（logger + 指标 `tls_cert_expiry_days`）。
   > 2026-12-02 审计：`tls_cert_expiry_days` 指标**尚未实现**，且生产邮件证书续期在测试机（acme.sh）单点执行，见 `docs/operations/security-audit.md` H-7。
@@ -207,7 +246,10 @@ LimitNOFILE=65536
 
 | 风险 | 对策 |
 |---|---|
-| 慢速/长连接耗尽 | 读超时、命令速率限制、单连接命令数上限、每连接内存记账 |
+| 慢速/长连接耗尽 | 读超时、命令速率限制、单连接命令数上限、每连接内存记账；**全局连接上限 + 每来源 IP 连接上限**（`[limits] max_connections_per_ip`，默认 64，SMTP/IMAP/POP3 监听器各自计数；超限 `421 4.7.0`/`* BYE`/`-ERR` 或干净关闭，连接结束/握手失败/panic 即释放；审计 M-2） |
+| 单 IP 占满连接 / 队列磁盘 | 每 IP 连接上限（见上）；**spool 磁盘上限** `[limits] max_spool_mib`（默认 2048 MiB，覆盖出站队列与 DATA 临时文件；`RCPT`/`DATA` 超限回 `452 4.3.1` 临时失败，释放后自动恢复；审计 M-8） |
+| 本地账号枚举（25 端口 RCPT 时序/差异） | **RCPT 探测限速**：同一 IP 窗口（默认 300 s）内超过 `rcpt_probe_threshold`（默认 10）个未知本地收件人后，窗口剩余时间该 IP 的所有 `RCPT` 回 `450 4.7.1` 并记 `event=rcpt_probe`；窗口滚动后恢复。残留：慢速/多 IP 探测仍可区分已知与未知收件人（未改变 `550 5.1.1` 语义），见 `docs/internal/security-fixes-0.2.md`（审计 M-3） |
+| 认证用户伪造同域 `From` | 认证会话在 DATA 结束、投递/入队前校验 RFC5322 `From`：本地域/平台自有域（BYOD）地址必须属于当前账号（主地址、别名、附加登录名、`allows_sender`、active BYOD 地址），否则 `550 5.7.1`；缺失/重复/多地址/畸形 `From` 回 `550 5.6.0`；外部域 `From` 不拦截；未认证入站行为不变（审计 M-9） |
 | SMTP 命令注入 / 行过长 | 行长上限 1000（RFC 5321 §4.5.3.1.6），超限 `500 5.5.2` |
 | 头注入（CRLF in header） | 解析时拒绝裸 CR/LF；生成时统一 `\r\n` |
 | MIME 炸弹 | 结构深度上限（嵌套 ≤ 32）、部件数上限、解压前大小检查 |
@@ -220,6 +262,7 @@ LimitNOFILE=65536
 - `audit.log`：登录成功/失败、密码/配额/域名/DKIM 变更、队列人工操作、面板登录。append-only + 每日轮转。
 - 结构化 JSON 日志含真实 `peer_ip`（ADR-0001 后天然可信）。
 - fail2ban：`json` 后端按 `event=auth_failure` / `event=authz_denied` 计数；2026-12-02 起 IMAP/POP3/**SMTP**/**管理面板登录**四类失败都带 `peer`/`peer_ip`，可封 IP（详见 `docs/operations/security-audit.md` H-1/H-3）。
+- 0.2.0 安全收口新增结构化日志：`event=rcpt_probe`（RCPT 未知收件人探测计数/限速拒绝，M-3）、`event=submission_from_denied` / `event=submission_from_invalid`（认证提交 `From` 拒绝，M-9）；`DeliveryMetricsSnapshot` 新增 `rejected_rcpt_probe`/`rejected_spool_full`，`ServeStatsSnapshot` 新增 `rejected_per_ip`（进程内快照/测试用，当前未新增 Prometheus 导出）。
 - 指标暴露在 `127.0.0.1:8443/metrics`（不对外），由 nginx 仅对白名单开放或只本机 scraping。
 
 ## 6. 依赖与供应链

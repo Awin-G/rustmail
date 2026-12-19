@@ -252,20 +252,46 @@ impl DeliveryService {
         if unique.is_empty() {
             return;
         }
-        let start = self.seq.fetch_add(unique.len() as u64, Ordering::Relaxed);
+        // 安全审计 M-8：转发副本同样计入 spool 磁盘预算（每目标一份）。预算不足的
+        // 目标跳过并记失败；原邮件已投递成功，不影响 250（fail-open）。
+        let size = input.size;
+        let budget = Arc::clone(self.spool_budget());
+        let mut admitted: Vec<String> = Vec::with_capacity(unique.len());
+        for target in unique {
+            if budget.try_charge_direct(size) {
+                admitted.push(target);
+            } else {
+                self.metrics
+                    .rejected_spool_full
+                    .fetch_add(1, Ordering::Relaxed);
+                self.metrics.filter_errors.fetch_add(1, Ordering::Relaxed);
+                tracing::warn!(
+                    event = "filter_forward_spool_full",
+                    tx_id = %input.tx_id,
+                    target = %target,
+                    size,
+                    limit = budget.limit_bytes(),
+                    "spool 磁盘占用达到上限，跳过过滤器转发目标"
+                );
+            }
+        }
+        if admitted.is_empty() {
+            return;
+        }
+        let charged = (admitted.len() as u64).saturating_mul(size);
+        let start = self.seq.fetch_add(admitted.len() as u64, Ordering::Relaxed);
         let spool_dir = self.config.spool_dir.clone();
         let source = input.spool.clone();
         let base_id = input.tx_id.clone();
         let mail_from = input.queue_from.clone();
         let created_at = input.internaldate;
-        let size = input.size;
         let joined = tokio::task::spawn_blocking(move || {
             enqueue_forwards(ForwardJob {
                 spool_dir: &spool_dir,
                 source: &source,
                 base_id: &base_id,
                 mail_from: &mail_from,
-                targets: &unique,
+                targets: &admitted,
                 created_at,
                 size,
                 start,
@@ -275,6 +301,7 @@ impl DeliveryService {
         let report = match joined {
             Ok(report) => report,
             Err(join) => {
+                budget.release_deleted(charged, 0);
                 self.metrics.filter_errors.fetch_add(1, Ordering::Relaxed);
                 tracing::warn!(
                     event = "filter_forward_error",
@@ -285,6 +312,11 @@ impl DeliveryService {
                 return;
             }
         };
+        // 未成功入队的转发副本已删除：归还对应预算；成功入队的保留记账。
+        let failed = report.failed.len() as u64;
+        if failed > 0 {
+            budget.release_deleted(failed.saturating_mul(size), 0);
+        }
         self.metrics
             .filter_forwarded
             .fetch_add(report.queued.len() as u64, Ordering::Relaxed);

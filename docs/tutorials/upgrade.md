@@ -1,11 +1,11 @@
-# 教程：从 v0.1.1 升级到 v0.1.2（含回滚）
+# 教程：从 v0.1.2 升级到 v0.2.0（含回滚）
 
 !!! abstract "适合谁 / 需要多久 / 前置条件"
-    - **适合谁**：已经在跑 rustmail v0.1.1、要升到 v0.1.2 的运维。
+    - **适合谁**：已经在跑 rustmail v0.1.2、要升到 v0.2.0 的运维。
     - **需要多久**：10 分钟（其中重启停机数秒）。
     - **前置条件**：现有实例的 root/sudo；已完成一次可用的备份；磁盘剩余 ≥ 新二进制 + 队列余量。
-    - **做完的判定**：`rustmail --version` 是 0.1.2、五个邮件端口与面板都在、收发各测试一封正常，
-      且随时能在 1 分钟内换回 v0.1.0。
+    - **做完的判定**：`rustmail --version` 是 0.2.0、五个邮件端口与面板都在、收发各测试一封正常，
+      且随时能在 1 分钟内换回 v0.1.2。
 
 rustmail 是「单二进制 + 文件系统状态」：升级就是替换 `/opt/rustmail/bin/rustmail` 后重启，
 回滚就是把上一版二进制换回来。**没有蓝绿双跑**——重启期间邮件端口不可用数秒，
@@ -44,26 +44,42 @@ sudo cp -a /etc/rustmail/config.toml /root/config.toml.bak
 新版本的变更点（新增/改名的配置键、schema 变化）以发布说明与
 [配置参考](../deployment/configuration.md) 为准，不要凭记忆升级。
 
-## 2. 下载并校验 v0.1.2
+## 2. 下载并校验 v0.2.0
 
 ```bash
-V=0.1.2
+V=0.2.0
+case "$(uname -m)" in
+  x86_64|amd64)  ARCH=x86_64 ;;
+  aarch64|arm64) ARCH=aarch64 ;;
+  *) echo "不支持的架构 $(uname -m)" >&2; exit 1 ;;
+esac
 cd /tmp
-curl -LO https://github.com/awin-g/rustmail/releases/download/v${V}/rustmail-${V}-x86_64-linux-gnu.tar.gz
+curl -LO https://github.com/awin-g/rustmail/releases/download/v${V}/rustmail-${V}-${ARCH}-linux-gnu.tar.gz
 curl -LO https://github.com/awin-g/rustmail/releases/download/v${V}/SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing
-tar xzf rustmail-${V}-x86_64-linux-gnu.tar.gz
-cd rustmail-${V}-x86_64-linux-gnu
+tar xzf rustmail-${V}-${ARCH}-linux-gnu.tar.gz
+cd rustmail-${V}-${ARCH}-linux-gnu
 
-./bin/rustmail --version               # 期望 rustmail 0.1.2
+./bin/rustmail --version               # 期望 rustmail 0.2.0
 # 目标机 glibc 底线自检：最高 GLIBC 符号版本必须 ≤ 本机 glibc
-objdump -T bin/rustmail | grep -oP 'GLIBC_\K[0-9]+\.[0-9]+' | sort -Vu | tail -1
+readelf -V bin/rustmail 2>/dev/null | grep -oP 'GLIBC_\K[0-9]+\.[0-9]+' | sort -Vu | tail -1
 ldd --version | head -1
 ```
 
-发布包里的二进制是用 `zig cc` 交叉编到 `x86_64-linux-gnu.2.31` 的，Ubuntu 20.04 及以上都能跑。
+发布包里的二进制是用 `zig cc` 交叉编到 `<arch>-linux-gnu.2.31` 的，Ubuntu 20.04 及以上都能跑
+（x86_64 与 aarch64 都提供官方包）。
 如果 `--version` 直接报 `GLIBC_2.xx not found`，说明拿错产物（或者是自己 `cargo build` 的开发机版本），
 换回发布包里的 `bin/rustmail`。
+
+> **0.2.0 的升级注意点**（不涉及数据迁移）：
+> - 新增 4 个 `[limits]` 字段（`max_connections_per_ip`、`rcpt_probe_threshold`、
+>   `rcpt_probe_window_secs`、`max_spool_mib`），都有默认值，旧配置可直接启动；建议显式写入并核对默认值。
+> - 认证提交的本域 `From` 现在必须属于当前账号（否则 `550 5.7.1`）；同 IP 未知收件人超过阈值会
+>   临时 `450 4.7.1`；993 不再接受 `STARTTLS`；spool 默认上限 2 GiB。
+> - systemd 单元新增沙箱硬化项（`ProtectKernelLogs`、`RemoveIPC`、`RestrictRealtime` 等），
+>   建议一并替换 `deploy/rustmail.service` 并 `daemon-reload`；`Documentation=` 改为文档站。
+> - 回滚到 0.1.2 仍然安全（数据格式与 schema 未变）；若新配置里写了 0.1.2 不认识的字段，
+>   回滚时需恢复旧配置（本教程开始时已备份）。
 
 ## 3. 替换与重启
 
@@ -76,9 +92,10 @@ sudo install -m 0755 bin/rustmail /opt/rustmail/bin/rustmail.new
 sudo sha256sum /opt/rustmail/bin/rustmail.new     # 与 sha256sum -c 的输出比对
 sudo mv /opt/rustmail/bin/rustmail.new /opt/rustmail/bin/rustmail
 
-# 3) 单元文件有变化时一并更新（v0.1.2 的包里有 deploy/rustmail.service）
+# 3) 更新单元文件（v0.2.0 的包里有加固后的 deploy/rustmail.service）
 sudo install -m 0644 deploy/rustmail.service /etc/systemd/system/rustmail.service
 sudo systemctl daemon-reload
+# 建议顺带核对新单元：systemd-analyze security rustmail.service | head -3
 
 # 4) 重启：SIGHUP 只重载证书与 MTA-STS，升级必须 restart 才会换掉进程
 sudo systemctl restart rustmail
@@ -118,7 +135,7 @@ curl -s http://127.0.0.1:8443/metrics | grep -E 'rustmail_queue_(depth|deferred|
 ```bash
 sudo install -m 0755 /opt/rustmail/bin/rustmail.prev /opt/rustmail/bin/rustmail
 sudo systemctl restart rustmail
-/opt/rustmail/bin/rustmail --version          # 确认回到 0.1.0
+/opt/rustmail/bin/rustmail --version          # 确认回到 0.1.2
 ```
 
 回滚不需要改数据（见 §6）。如果升级前后改过配置，把副本一起放回：
@@ -143,6 +160,7 @@ sudo systemctl restart rustmail
 | MTA-STS 策略文件 | 启动/`SIGHUP` 时重新生成 | 重新生成 |
 
 所以「升级失败就换回上一版二进制」是安全操作；新版本写入的、上一版不认识的数据不会损坏库。
+0.2.0 没有破坏性的数据格式变更，也没有升 `user_version`。
 需要留意的历史包袱：索引里缓存过渲染结果时，新版本改了渲染逻辑不会自动失效，
 必要时按[存储设计](../architecture/storage.md) §9 做一次性清理或重建索引。
 

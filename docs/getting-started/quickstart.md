@@ -11,9 +11,14 @@
 | 需要 | 说明 |
 |---|---|
 | Rust | `rust-version = 1.100`（`rustup show` 确认） |
-| Linux | 需要能绑定本地端口；不需要 root（高位端口） |
+| Linux | `x86_64` 或 `aarch64`（arm64）；需要能绑定本地端口；不需要 root（高位端口） |
 | openssl | 生成自签证书、手工验证 TLS |
 | Node.js | **可选**，只在需要真实面板界面时构建前端；不装则面板显示占位页 |
+
+> 本文命令以 `x86_64` 为例，`aarch64` 主机上的本地构建与运行步骤相同。需要 glibc 2.31
+> 兼容的生产二进制或跨架构构建（如在 x86_64 上构建 aarch64）时，用
+> `./deploy/build-for-prod.sh [--arch aarch64]`，产物目录与校验方法见
+> [构建](../deployment/build.md)。官方发布包同样提供 x86_64 与 aarch64 两个架构。
 
 ## 1. 构建
 

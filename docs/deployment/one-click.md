@@ -7,7 +7,7 @@
 !!! abstract "适合谁 / 需要多久 / 前置条件"
     - **适合谁**：想在干净 Linux 上尽快跑起 rustmail、不想逐条抄安装命令的人。
     - **需要多久**：5–10 分钟操作；证书签发与 DNS 生效另算（DNS 建议 TTL 300–600 秒）。
-    - **前置条件**：Ubuntu 22.04 / Debian 12（其他 systemd 发行版可用，个别步骤手工）；
+    - **前置条件**：Ubuntu 22.04 / Debian 12（其他 systemd 发行版可用，个别步骤手工），`x86_64` 或 `aarch64`（arm64）；
       root 或 sudo；固定公网 IPv4；域名的 DNS 控制权；云厂商已放行 25 端口出站。
     - **做完的判定**：`systemctl status rustmail` 为 active，五个邮件端口在监听，
       面板能打开，最后打印的 DNS 清单已照抄并 `dig` 验证通过。
@@ -26,9 +26,10 @@ sudo bash install.sh
 sudo bash install.sh --help      # 全部参数
 ```
 
-脚本自己会从 GitHub Release 下载并校验（SHA256）rustmail 二进制；``curl | bash`` 场景下
-没有本地仓库，发布包里的 `deploy/config.example.toml`、`deploy/rustmail.service`、
-`deploy/nginx-web.conf` 会被当作模板使用。
+脚本自己会从 GitHub Release 下载并校验（SHA256）rustmail 二进制：按 `uname -m` 自动选择
+`rustmail-<版本>-x86_64-linux-gnu.tar.gz` 或 `rustmail-<版本>-aarch64-linux-gnu.tar.gz`。
+``curl | bash`` 场景下没有本地仓库，发布包里的 `deploy/config.example.toml`、
+`deploy/rustmail.service`、`deploy/nginx-web.conf` 会被当作模板使用。
 
 ## 2. 交互流程逐步骤说明
 
@@ -65,7 +66,7 @@ Step 2/9 · 域名与主机名
 |---|---|---|
 | root | 安装需要 root；`--prefix` 测试模式除外 | 直接退出，提示用 sudo |
 | systemd | 服务单元依赖 systemd | 直接退出（容器里可用 `--prefix` 做测试） |
-| 发行版 / 架构 | 官方发布包只有 x86_64；aarch64 需 `--binary` 自编译 | aarch64 会在下载步骤提示 |
+| 发行版 / 架构 | 官方发布包支持 `x86_64` 与 `aarch64`（arm64），Step 6 按 `uname -m` 自动选包；其他架构需 `--binary` 指定自编译产物 | 非 x86_64/aarch64 会在下载步骤报错并提示 `--binary` |
 | 内存 / 磁盘 | 建议 ≥ 512 MiB 内存、≥ 1 GiB 可用磁盘 | 只警告 |
 | 端口占用 | 25/465/587/993/995/80/443 是否被占用 | 警告并给出 `ss`/`lsof` 查占用的命令 |
 | 出站 25 | 连一下 `gmail-smtp-in.l.google.com:25` | 警告：云厂商可能封 25，需开工单 |
@@ -126,10 +127,11 @@ DNS-01 支持的凭据（acme.sh 环境变量，脚本只会临时 export，不�
 
 ### Step 6/9 下载并安装二进制
 
-- 默认从 GitHub Release 下载 `rustmail-<版本>-x86_64-linux-gnu.tar.gz` **并校验 SHA256**；
+- 默认从 GitHub Release 下载 `rustmail-<版本>-<arch>-linux-gnu.tar.gz`（`<arch>` 为 `x86_64` 或 `aarch64`，由 `uname -m` 自动判定；`arm64` 视作 `aarch64`）**并校验 SHA256**；
 - 安装前打印下载地址并确认；覆盖旧二进制前先备份；
 - 用 `rustmail --version` 自检版本与发布包一致；
-- 可选：`--release <版本>` 固定版本、`--release-base <URL>` 换镜像、`--binary <文件>` 用本地构建；
+- 可选：`--release <版本>` 固定版本（仍按当前架构选包）、`--release-base <URL>` 换镜像（镜像需同时托管两种架构的 tarball 与合并后的 `SHA256SUMS`）、`--binary <文件>` 用本地构建（任意架构，需与本机匹配）；
+- 不支持的架构（非 `x86_64`/`aarch64`）会在此步报错并提示改用 `--binary`；
 - 修复模式下若已有二进制且没有显式指定版本，会直接沿用。
 
 ### Step 7/9 生成配置
@@ -241,9 +243,9 @@ dig -x <服务器公网 IP> +short          # 期望输出 mail.example.com.
 | `--dkim-selector <名>` | DKIM selector（默认 `default`） |
 | `--nginx` / `--no-nginx` | 强制安装 / 跳过 nginx 面板反代 |
 | `--public-ip <IPv4>` / `--ipv6 <IPv6>` | 手工指定公网地址（DNS 清单用；默认自动探测） |
-| `--binary <文件>` | 使用本地二进制，不下载发布包 |
-| `--release <版本>` | 指定发布版本（如 `0.1.2`；默认最新） |
-| `--release-base <URL>` | 发布包下载前缀（镜像 / 自建 Gitea） |
+| `--binary <文件>` | 使用本地二进制（任意架构，需与当前机器匹配），不下载发布包 |
+| `--release <版本>` | 指定发布版本（如 `0.2.0`；默认最新；仍按当前架构自动选包） |
+| `--release-base <URL>` | 发布包下载前缀（镜像 / 自建 Gitea；需同时托管两种架构的 tarball 与合并后的 `SHA256SUMS`） |
 | `--prefix <目录>` | 安装根目录前缀（**测试用**，不碰系统服务，不需要 root） |
 | `--skip-systemd` | 跳过 systemctl 调用（测试用） |
 | `--dry-run` | 只打印计划，不写文件、不下载、不改系统 |
@@ -354,10 +356,19 @@ bash install.sh --dry-run --yes --domain example.com --tls selfsigned
 | Ubuntu 20.04（真实 VPS）`--dry-run` | exit 0，完整 9 步计划与 DNS 清单 |
 | 脱离仓库单独运行（`/tmp/install.sh`） | 自动使用脚本内置模板，流程不中断 |
 | 最小化镜像缺 `openssl` | Step 1 检测到并提示/安装依赖，不再在 DKIM 步骤才失败 |
+| aarch64 发布包构建（x86_64 主机交叉编译） | 本机 `zig` + `--arch aarch64` 构建成功；`file` 显示 ARM aarch64；最高 `GLIBC_2.30`；qemu-aarch64 下 `--version`（`rustmail 0.1.2`）与 `--check-config` 均退出码 0 |
+| `install.sh` 架构选包（`aarch64` / `x86_64` / 其他） | 用 fake `uname` + `--dry-run` 验证：aarch64 拼出 `rustmail-0.1.2-aarch64-linux-gnu.tar.gz`、x86_64 拼出旧命名、riscv64 在 Step 6 报错并提示 `--binary` |
+| `install.sh` 本地 `--prefix` + `--binary`（x86_64 产物） | exit 0，二进制/配置/DKIM 权限与 `--check-config` 通过 |
+| `install.sh --release` + 本地镜像（x86_64，`--prefix`） | 下载、SHA256 校验、解压、版本自检、模板读取、完整 9 步均 exit 0 |
+| `install.sh` 的 aarch64 URL/解压目录/模板路径（模拟） | fake `uname` + 包名为 aarch64 的本地镜像（二进制实为 x86_64，仅验证路径）→ 解压到 `extract/rustmail-0.1.2-aarch64-linux-gnu` 并从该目录读取模板，exit 0 |
 
 > 说明：脚本优先用发布包/仓库里的 `deploy/` 模板；找不到时（离线、只给 `--binary`、
 > 或 `curl | bash` 且没网）会退回**脚本内置的同内容模板**，保证流程不中断。
 > 以服务账号执行命令时优先 `sudo`，没有 `sudo` 的最小化镜像会自动退回 `runuser`。
+>
+> aarch64 说明：上面 aarch64 相关项只验证了二进制可运行与选包/路径逻辑；**尚未在真实 arm64
+> 主机上跑过完整的一键安装**（`systemctl` 启动、端口监听、收发信）。首次由 tag 发布产出
+> aarch64 包后，应在 arm64 机器上按 §2 完整走一遍并补充记录。
 
 ## 9. 卸载
 
@@ -391,8 +402,11 @@ sudo rm -rf /var/mail/<用户名>
     装 nginx 后才有 `https://mail.example.com/` 和 MTA-STS 静态文件发布。
 
 ??? question "脚本支持 aarch64 吗？"
-    官方发布包目前只有 x86_64。aarch64 请先 `cargo build --release -p rustmail`，
-    再 `--binary target/release/rustmail` 安装。
+    支持。官方发布包同时提供 x86_64 与 aarch64（arm64）两个 tarball，Step 6 会按
+    `uname -m` 自动选择并校验 SHA256，无需额外参数。其他架构（如 riscv64）没有官方包：
+    请自行编译（或交叉编译）后加 `--binary <文件>` 安装；交叉构建方法见
+    [构建](build.md) §4。当前 aarch64 已在本机通过 qemu 做 `--version` / `--check-config`
+    验证，真实 arm64 主机的完整安装流程仍待首次发布后验证。
 
 ??? question "重复运行会不会把配置洗掉？"
     不会。检测到已有安装时默认走「修复」，配置/数据/密钥/密码都保留；只有你显式选择

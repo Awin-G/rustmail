@@ -47,6 +47,8 @@ pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 pub const DEFAULT_AUTH_DELAY: Duration = Duration::from_millis(250);
 /// 默认并发连接上限。
 pub const DEFAULT_MAX_CONNECTIONS: usize = 1024;
+/// 默认单 IP 并发连接上限（安全审计 M-2，与 `[limits] max_connections_per_ip` 一致）。
+pub const DEFAULT_MAX_CONNECTIONS_PER_IP: usize = 64;
 /// 会话快照默认上限（`docs/protocol/pop3.md` §10）。
 pub const DEFAULT_MAX_SNAPSHOT_ENTRIES: usize = 500_000;
 /// 认证失败计数窗口（与 `rustmail-auth` 的 10 分钟/5 次对齐）。
@@ -65,6 +67,10 @@ pub struct ServerConfig {
     pub idle_timeout: Duration,
     /// 并发连接上限（[`crate::serve::Server`] 用信号量控制）。
     pub max_connections: usize,
+    /// 单个来源 IP 的同时连接上限（[`crate::serve::PerIpLimiter`] 控制，安全审计 M-2）。
+    ///
+    /// 全局 `max_connections` 仍是硬上限；本项防止单个 IP 占满全部连接。默认 64。
+    pub max_connections_per_ip: usize,
     /// maildrop 快照上限，超限 `-ERR [SYS/PERM]`。
     pub max_snapshot_entries: usize,
     /// 命令行长度上限（含 CRLF，`RFC 2449 §4` 要求 ≥ 255）。
@@ -79,6 +85,7 @@ impl Default for ServerConfig {
             max_auth_failures: 5,
             idle_timeout: DEFAULT_IDLE_TIMEOUT,
             max_connections: DEFAULT_MAX_CONNECTIONS,
+            max_connections_per_ip: DEFAULT_MAX_CONNECTIONS_PER_IP,
             max_snapshot_entries: DEFAULT_MAX_SNAPSHOT_ENTRIES,
             max_line_bytes: MAX_LINE_BYTES,
         }

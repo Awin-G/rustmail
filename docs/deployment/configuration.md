@@ -81,6 +81,10 @@ key = "/etc/rustmail/tls/privkey.pem"
 | `max_message_size` | u64 | `52428800` | 否 | 单封上限（50 MiB），范围 1..=104857600（100 MiB） |
 | `max_recipients` | usize | `100` | 否 | 单次事务收件人数上限，范围 1..=1000 |
 | `max_connections` | usize | `2048` | 否 | 全局连接数上限，不得为 0 |
+| `max_connections_per_ip` | usize | `64` | 否 | 每个来源 IP 的同时连接上限，范围 1..=`max_connections`；SMTP/IMAP/POP3 各监听器**独立计数**。超限连接：SMTP 25/587 与 465（TLS 流上）回 `421 4.7.0` 后关闭；IMAP 明文回 `* BYE`、POP3 明文回 `-ERR`；IMAP 993 / POP3 995 在 TLS 握手前直接关闭 TCP（握手前无法发明文协议错误）。连接结束（含握手失败/panic）即释放计数。用于防止单个 IP 占满全局连接（安全审计 M-2，行为见 [smtp-core.md](../protocols/smtp-core.md) §11.1、[imap-core.md](../protocols/imap-core.md) §12.4、[pop3.md](../protocols/pop3.md) §10） |
+| `rcpt_probe_threshold` | u32 | `10` | 否 | 同一来源 IP（25 入站为主；带来源 IP 的提交会话同样计数）在一个窗口内允许的**未知本地收件人** RCPT 次数，范围 1..=1000。超过后该 IP 在窗口剩余时间内的 RCPT 一律临时拒绝（`450 4.7.1 Too many unknown recipients`），日志 `event=rcpt_probe`；窗口滚动后自动恢复。未知收件人本身仍是 `550 5.1.1`（安全审计 M-3，见 [smtp-core.md](../protocols/smtp-core.md) §4.2、[security.md](../architecture/security.md) §3.1） |
+| `rcpt_probe_window_secs` | u64 | `300` | 否 | RCPT 探测计数窗口（秒），范围 1..=86400 |
+| `max_spool_mib` | u64 | `2048` | 否 | spool（出站队列 `queue/`/`deferred/`/`active/`/`failed/` + DATA 临时文件 `tmp/`）磁盘占用上限（MiB），范围 1..=65536。入队前与 DATA 阶段检查；超限时 `RCPT`/`DATA` 回 `452 4.3.1` 临时失败（对端稍后重试），防止队列/在途邮件写满磁盘（安全审计 M-8，见 [smtp-core.md](../protocols/smtp-core.md) §10.5、[queue.md](../architecture/queue.md)） |
 | `idle_timeout_secs` | u64 | `1800` | 否 | 空闲超时（秒），无额外范围校验 |
 | `read_timeout_secs` | u64 | `300` | 否 | 读超时（秒），无额外范围校验 |
 | `per_connection_memory_kib` | u64 | `256` | 否 | 单连接内存预算，范围 1..=65536；同时用于推导 IMAP 内联字面量上限（默认 64 KiB / 累计 128 KiB，见 [imap-core.md](../protocols/imap-core.md) §13.2） |
@@ -92,10 +96,21 @@ key = "/etc/rustmail/tls/privkey.pem"
 max_message_size = 52428800
 max_recipients = 100
 max_connections = 2048
+max_connections_per_ip = 64
+rcpt_probe_threshold = 10
+rcpt_probe_window_secs = 300
+max_spool_mib = 2048
 idle_timeout_secs = 1800
 read_timeout_secs = 300
 per_connection_memory_kib = 256
 ```
+
+`[limits]` 中与 0.2.0 安全收口相关的三项（`max_connections_per_ip`、`rcpt_probe_*`、`max_spool_mib`）都默认开启；
+生产模板（`deploy/production/config.toml`）与示例保持一致。调参建议：
+
+- 前面有反向代理/网关且已做每源连接限制时，可把 `max_connections_per_ip` 上调，但仍应 ≤ `max_connections`；
+- 共享出口 IP 的办公网/校园网用户较多时，可把 `rcpt_probe_threshold` 适当提高（例如 30）或把窗口缩短；
+- 磁盘余量充足且出站队列重试较久时，可把 `max_spool_mib` 调到物理盘可用空间的 50% 以内（不要超过 65536）。
 
 ## 6. `[memory]`
 

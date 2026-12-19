@@ -1,7 +1,194 @@
 # rustmail 安全审计报告
 
+> **当前状态：v0.2.0（2026-12-19）** · 测试基线 2,030 · `cargo audit` / `cargo deny` 0 漏洞
+>
+> 本页顶部（§1–§5）是**截至 v0.2.0 的真实状态**：已修复、仍未修复、0.2.0 已交付与未纳入项。2026-12-02 的原始审计全文保留在文末附录 A，只作历史记录；**不要按附录里的旧状态判断当前版本**。
+>
+> 审计对象的生产环境是维护者的一次私有部署（Ubuntu 20.04，1 vCPU / 981 MB / 14 GB）。公开仓库不包含该环境的真实域名、IP、账号、配置与密钥；本页统一使用 `example.com`、`<server-ip>`、`<test-host>` 等占位符。修复状态以公开仓库的代码、测试与提交记录为准。
+
+## 1. 当前状态摘要（v0.2.0 / 2026-12）
+
+**一句话**：需要改代码的严重/高危/中危项已闭环——2026-12-02 生产审计中的 S-1、H-1、H-2、H-3、H-5 与中危 M-1、M-2、M-3、M-8、M-9、M-12，以及 2026-12-03 本地只读审计的 A-1…A-6、B-1 / B-2 / B-8、C-1、D-1 均已修复并带回归测试（中危 6 项在 0.2.0 交付）。**仍未闭环的是运维/生产策略项**（S-2、H-4、H-6、H-7、M-6、M-7、M-10、M-11）与 §1.4 的配额模型（C-2/C-3）及低危项；其中 H-4/M-10 的仓库侧工具（备份脚本、告警规则）已随 0.2.0 提供，是否启用仍取决于运维。截至本页更新，没有已知的「无需凭据即可接管主机 / 读取全部邮件 / 开放中继 / 认证绕过」路径。
+
+| 项 | 值 |
+|---|---|
+| 当前版本 | v0.2.0（2026-12-19）；本页状态按 v0.2.0 代码基线复核，0.2.0 修复项见 §1.5 |
+| 0.2.0 | 2026-12；安全收口（M-1、M-2、M-3、M-8、M-9、M-12、L-13）+ Docker / aarch64 / 备份 / 监控 / 审计与文档刷新；测试 1,963 → 2,030 |
+| 0.1.1 | 2026-12；修复 `serde_json` 的两个 RustSec 公告（RUSTSEC-2026-0649 / -0650） |
+| 0.1.2 | 2026-12；部署体验与文档站更新；无新增安全修复批次；本页更新时复跑 `cargo audit` / `cargo deny check` 均通过 |
+| 0.1.0 | 2026-12；首个公开版本，代码层已包含 2026-12-02 审计修复与 2026-12-03 修复批次一/二/三（已对照 v0.1.0 发布树核对 `wait_timeout`、共享 `StoreRegistry`、`IpAuthBucket`、`PRE_AUTH_LITERAL` 与 nginx 覆盖式 XFF 均存在） |
+| 测试基线 | `cargo test --workspace`：2,030 passed（0.1.2 基线 1,963，2026-12-02 审计快照时为 1,697） |
+| 依赖安全 | `cargo audit` 与 `cargo deny check` 均为 0 漏洞（本页更新时复跑通过）；CI 每周运行 RustSec 与依赖策略扫描 |
+| `unsafe` | 全仓 0 处；11 个 crate 全部 `#![forbid(unsafe_code)]` |
+| 审计性质 | 维护者自审 + 修复复核，**不是**第三方认证、等保测评或红队渗透测试 |
+
+### 1.1 2026-12-02 生产审计：已修复项
+
+| 级别 | 编号 | 问题 | 当前状态 | 修复与验证证据 |
+|---|---|---|---|---|
+| 严重 | S-1 | 面板管理 API 只校验已登录、不校验 `is_admin`，任意邮箱账号可自我提权 | **已修复**（v0.1.2 已包含） | `6da31e6`；拆分 `Session` / `AdminSession`；`crates/rustmail-web/tests/security.rs` 覆盖非管理员访问 10 个管理端点、自我提权与管理员对照 |
+| 高 | H-1 | SMTP 认证失败日志缺 `peer`，fail2ban 封不到 SMTP 暴破源 | **已修复**（v0.1.2 已包含） | `6da31e6`；`DeliveryHandler` 记录 `peer` / `session`；4 个 JSON 日志断言测试；fail2ban filter 覆盖 SMTP |
+| 高 | H-2 | 伪造 `X-Forwarded-For` 可读 `/api/metrics`、污染限速与审计 | **已修复**（生产侧已历史验证；仓库模板在 v0.1.2 已覆盖，见 D-1） | nginx 覆盖式 `X-Forwarded-For $remote_addr` + `/api/metrics` 白名单；`deploy/nginx-web.conf`、`deploy/check-web-config.sh`、`crates/rustmail-imap/tests/deploy_template.rs`（对应本地审计 D-1） |
+| 高 | H-3 | 面板登录失败不在 fail2ban 覆盖，可反复锁管理员 | **已修复**（代码侧 v0.1.2 已包含；规则随仓库 `deploy/fail2ban/` 提供） | `deploy/fail2ban/` 的 filter / jail 含面板登录规则；`deploy/fail2ban/tests/test_rustmail_filter.py` 回归 |
+| 高 | H-5 | 认证限流 `Condvar::wait` 无超时、无队列上限，阻塞池可被饿死 | **已修复**（以本地审计 B-8 闭环；v0.1.2 已包含） | `7797bc9`；`crates/rustmail/src/auth_limiter.rs` 改为 5 s 超时 + 32 个等待者上限，超时映射 SMTP `454` / IMAP `NO [UNAVAILABLE]` / POP3 `-ERR [SYS/TEMP]`；单测 + 面板闸门测试 |
+| 中 | M-4 | ufw 跨 jail 同形规则合并，unban 提前解封 | **已修复**（规则随仓库 `deploy/fail2ban/` 提供；历史生产已验证） | `deploy/fail2ban/jail.d/rustmail.local` 记录 `[sshd] destination` 与 `[rustmail] action = ufw` 的对账方案；历史生产验证（两条规则共存、unban 只删自己）见附录 A §3.9 |
+| 中 | M-5 | nginx TLS 私钥 `0644` 全局可读 | **已修复**（当时的生产部署侧） | 私钥收紧为 `0600`；部署文档要求 nginx master 以 root 读取、worker 继承 |
+| 中 | M-13 | 账号锁定可被分布式来源触发 | **部分缓解**（不计为已修复） | 阈值 5 → 20 次 / 10 分钟；fail2ban 3 次 / 源 IP + `bantime.increment`；仍非 per-IP 账号策略，见 §1.3 |
+| 低 | L-1 | `rsa 0.9.10` RUSTSEC-2023-0071（Marvin 时序） | **已修复**（v0.1.2 已包含） | `4fe1458` 升级 `rsa 0.10`；`cargo audit` / `cargo deny check` 通过 |
+| 低 | L-2 | `curve25519-dalek 4.1.3` RUSTSEC-2026-0620（AVX-512 后端） | **已修复**（v0.1.2 已包含） | `ed25519-dalek` 3.0 → `curve25519-dalek` 5.1 |
+| 低 | L-3 | `rustls-pemfile` 停止维护 | **已修复**（v0.1.2 已包含） | PEM 解析迁移到 `rustls-pki-types` |
+| 低 | L-7 | `rustmail.db` 权限 `644` | **已修复**（当时的生产部署侧） | 收紧为 `0600`；数据目录 `0700`；公开部署文档同样要求 |
+| 信息 | I-4 | `per_connection_memory_kib` 只有配置项与面板展示 | **已修复**（v0.1.2 已包含） | IMAP 分帧按预算执行（`limits.rs` / `framing.rs` / `spill.rs`），见 [`imap-core.md`](../protocols/imap-core.md) §13.2 |
+| — | — | `serde_json` RUSTSEC-2026-0649 / -0650 | **已修复**（0.1.1） | `7936034` 升级 1.0.154 → 1.0.157；CI 新增每周 RustSec 扫描 |
+
+### 1.2 2026-12-03 本地只读审计：已修复批次
+
+2026-12-03 在 0.1.x 代码基线（`8b8e0c2`）上做了一轮只读审计与修复，覆盖认证/授权、协议输入、存储并发、过滤器/Web、供应链五组。修复拆成三批（提交 `7797bc9` 批次一/二、`bac6305` 批次三、`4fe1458` 依赖升级），均带回归测试：
+
+| 编号 | 级别 | 问题 | 当前状态 | 修复与验证证据 |
+|---|---|---|---|---|
+| A-1 | 高 | 面板 `/api/login` 无认证并发限流：未知用户名也跑 19 MiB argon2id，16 并发即可把 200M 的 cgroup 打爆 | **已修复** | `PanelAuthGate`（2 槽 + 5 s 排队超时 → `503`）+ per-IP 令牌桶（20 突发 / 0.5 token/s）+ `max_blocking_threads` 16 → 8；`rustmail-web/tests/auth_hardening.rs`、`ratelimit.rs` 单测 |
+| A-2 | 高 | 密码历史把一次错密码放大为 1+N 次 argon2id，并引入账号存在性时序 | **已修复** | `HISTORY_VERIFY_BUDGET = 2`（有界 3 次 argon2）+ 未知/禁用/锁定分支 dummy 等时；`password_history_len` 上限收紧为 20；`rustmail-auth/tests/auth_hardening.rs` |
+| A-3 | 中 | 旧密码命中不计失败、不记限速，已知旧密码可无限重试 | **已修复** | 旧密码仍不计账号失败、不锁号，但消耗 per-IP 令牌桶；`stale_password_consumes_ip_budget_without_account_lockout` |
+| A-4 | 中 | 限速键使用原始用户名，`user@任意域`、大小写变体可分裂限速 | **已修复** | 限速键归一为主名（含附加登录名与 `@` 前本地部分）；`login_rate_key_shared_across_domain_and_case_variants` |
+| A-5 | 中 | 新建账号不检查 `login_names`，可静默抢占他人登录名 | **已修复** | `create_user` 改为 IMMEDIATE 事务内跨表检查；并发用例 `concurrent_create_user_and_add_login_name_only_one_wins` |
+| A-6 | 中 | `/api/me/password` 当前密码校验不接限速 | **已修复** | 接入同一 per-IP 桶 + 独立 `LoginGate` + 并发闸门；成功后保留当前会话、撤销该账号其它会话；`me_password_*` 用例 |
+| B-1 | 高 | IMAP 未认证连接按字面量头预分配 1 MiB；`per_connection_memory_kib` 无执行点 | **已修复** | 未认证单/总字面量上限 8 KiB，在 continuation 前 `NO [TOOBIG]` + 断开；预分配按 4 KiB 起步；认证后内联 64 KiB / 累计 128 KiB 由预算推导；`session_literal_guard.rs`、`limits.rs` |
+| B-2 | 高 | IMAP >1 MiB 字面量无条件落 `temp_dir()`，无认证门槛、无磁盘预算；APPEND 超限在落盘后检查 | **已修复** | 仅认证后、仅 `APPEND` 可 spill；创建文件前预检 `append_limit` 与全服务器 512 MiB 预算；临时文件 `0600`（合并 B-11）；`spill.rs`、`framing.rs` |
+| B-8 | 高 | `AuthLimiter` 的 `Condvar::wait` 无超时、无等待队列上限 | **已修复** | 同 H-5；`auth_limiter.rs` 6 个单测（超时 ≤2 s 返回 Busy、队列满立即拒绝、面板闸门串行/超时/释放/上界） |
+| C-1 | 高（完整性/可用性） | 进程内三个独立 `StoreRegistry`，`RENAME INBOX` 与投递 `APPEND` 可交错，导致已 ack 邮件从 IMAP 视角消失后带新 UID 回到 INBOX | **已修复** | `bac6305` 统一为单个共享 `StoreRegistry`（IMAP/POP3、入站投递、出站本域投递共用）；`app.rs` 装配测试断言只有一个实例 |
+| D-1 | 中 | 仓库 nginx 模板仍用 `$proxy_add_x_forwarded_for`，重新部署会回归 XFF 伪造 | **已修复** | 模板改为覆盖式 `$remote_addr`；`deploy/check-web-config.sh` 断言 + `deploy_template.rs` 进入 `cargo test --workspace` |
+
+> 说明：本地审计基线是 0.1.x 的开发分支，问题编号（A/B/C/D/E）与 2026-12-02 生产审计的编号（S/H/M/L/I）相互独立；H-5 与 B-8 是同一个问题；B-3/B-4/B-5/B-6/B-7 分别对应 M-1/M-2/M-3/M-9/M-8，均已随 0.2.0 修复（见 §1.5）。
+
+### 1.3 仍未修复的运维/策略项与部分缓解项
+
+以下为 **v0.2.0** 基线的真实状态。原列于此的 6 个代码中危项（M-1、M-2、M-3、M-8、M-9、M-12）已在 0.2.0 修复，见 §1.5；H-4 / M-10 的仓库侧工具（备份脚本、告警规则）已随 0.2.0 提供，但生产是否启用仍属运维动作。剩余项见 [ROADMAP.md](https://github.com/awin-g/rustmail/blob/main/ROADMAP.md)。
+
+| 级别 | 编号 | 问题 | 当前状态 | 责任面 / 计划 |
+|---|---|---|---|---|
+| 严重 | S-2 | 生产主机（审计时）无补丁通道（Ubuntu 20.04 EOL、内核 5.4、无 ESM） | **仍未修复** | 运维侧，需停机窗口升级到受支持发行版（22.04/24.04）或挂 ESM；不在 0.2.0 代码修复范围 |
+| 高 | H-4 | 无邮件数据自动备份与恢复演练 | **仍未修复（运维侧）** | 0.2.0 已提供 `deploy/backup.sh` + systemd timer 与[备份恢复文档](../deployment/backup-restore.md)；生产仍需启用并做一次真实恢复演练 |
+| 高 | H-6 | DMARC `p=none` + `dmarc_enforce=false`，伪造 From 可投递 | **仍未修复** | 运维/策略侧；示例配置默认仍为 `dmarc_enforce=false`（只记录）。建议先 `p=quarantine` 观察 RUA → 打开 `dmarc_enforce` → `p=reject`；0.4.0 计划 DMARC RUA 报表支持 |
+| 高 | H-7 | 邮件证书续期是单点且无到期告警；`tls_cert_expiry_days` 指标未实现 | **仍未修复（运维侧）** | 运维侧 + 代码；0.2.0 已提供 `deploy/monitoring/` 告警规则与 `deploy/check-mail-ports.sh` 证书巡检；内置 `tls_cert_expiry_days` 指标仍未实现（待排期） |
+| 中 | M-6 | nginx worker 以 root 运行 | **仍未修复** | 运维侧（nginx 只做 80/443，不参与邮件链路）；需按发行版自行调整 worker 用户，不在 0.2.0 代码修复范围 |
+| 中 | M-7 | 生产 `config.toml` 内联明文 DKIM 私钥（两域共用一把） | **仍未修复** | 运维侧配置；建议改用 `[[mailauth.dkim_keys]]` 的 `private_key_path` 引用文件并按域拆分，便于轮换与隔离 |
+| 中 | M-10 | 无监控 / 告警体系（证书、队列、RSS、fail2ban 无告警） | **仍未修复（运维侧）** | 0.2.0 已提供 `deploy/monitoring/`（26 条 Prometheus 告警规则 + 21 面板 Grafana 仪表盘）与[可观测性文档](../operations/observability.md)告警章节；告警通道与部署需运维自行接入 |
+| 中 | M-11 | 生产环境长期留存面板明文口令副本 | **仍未修复** | 运维侧；删除或迁入密码管理器；公开仓库不含该文件 |
+| 中 | M-13 | 账号锁定可被分布式来源触发（多 IP 各 1 次） | **部分缓解** | 阈值已提到 20 次 / 10 分钟；fail2ban 3 次 / 源 IP + 递增封禁；仍非「per-IP 指数退避 + 账号软延迟」模型，待排期 |
+
+### 1.4 2026-12-03 本地审计：其他仍未闭环项
+
+以下项未列入 0.2.0 承诺范围，但**截至 v0.1.2 仍存在**，记录在案以便使用者按自己的威胁模型判断：
+
+| 编号 | 级别 | 问题 | 当前状态 / 说明 |
+|---|---|---|---|
+| C-2 | 中 | 每用户配额上限在 Store 重开时被配置默认值覆盖，IMAP 配额修改结果不持久 → 配额限制可被绕过 | **仍未修复**；配额模型待排期 |
+| C-3 | 中 | IMAP 配额修改缺少管理员校验，已认证用户可以自行提高自己的配额上限 | **仍未修复**；与 C-2 一并纳入配额模型收敛，待排期 |
+| B-9 | 低 | 提交侧的「冒号后 TAB」宽容分支不可达（TAB 先被控制字符校验拒绝） | **仍未修复**；仅影响宽容解析，不影响正确性 |
+| B-10 | 低 | 无事务状态下收到 `BDAT` 时数据块未被消费，后续字节被当作命令解析 | **仍未修复**；协议边界场景，待排期 |
+| D-2 | 低 | 过滤器名只校验长度，不校验控制字符；API 接受后被投递引擎静默跳过 | **仍未修复**；待排期 |
+| A-7 / L-6 | 低 | 已知账号与未知账号的认证耗时仍可区分（有历史账号 1+2 次 argon2id vs 未知 1 次） | **部分缓解**；有界 3 次 + per-IP 桶限速（约 30 次/分）限制了采样速率，残余差异约 3× |
+| A-11 / L-5 | 低 | 会话无绝对有效期、CSRF token 会话内固定、Cookie 无 `__Host-` 前缀 | **仍未修复**；已有 `HttpOnly` + `SameSite=Strict` + 生产 `Secure` + 滑动过期 |
+| D-3 / L-11 | 低 | `/api/health` 未认证暴露 version / hostname / uptime | **仍未修复**；仅经 nginx 反代的 443 可见；如需收敛可改为只返回 `ok` |
+| C-4 | 低 | `RENAME` 非 INBOX 时目录先改、索引后改，存在理论撕裂窗口 | **未复现**；低风险，待排期 |
+| C-5 | 低 | `SELECT` 认领 `\Recent` 时在写锁内逐封 `rename + fsync(dir)` | **未量化**；低风险，待排期 |
+| L-4 | 低 | 凭据结构体 `derive(Debug)` 未脱敏（当前无 `?req` 落日志） | **仍未修复**；已核查无实际日志路径，建议后续加自定义 `Debug` |
+| L-9 | 低 | `audit.jsonl` 无内置 logrotate | **仍未修复**；仓库未随附轮转配置，安装文档要求自行配置（journald 由 `SystemMaxUse` 控制） |
+| L-12 | 低 | 未实现 TLS-RPT；MTA-STS 仍为测试模式；无 DANE/TLSA | **仍未修复**；TLS-RPT 计划在 0.4.0，DMARC RUA 同步规划；DANE 明确不做（见 ROADMAP） |
+| L-13 / M-12 | 低 | systemd `Documentation=` 指向不存在的路径；二进制 `0755` | **已修复（0.2.0）**；`Documentation=` 改为文档站 URL，单元随 M-12 硬化（见 §1.5） |
+| L-14 | 低 | 无 IPv6 入站监听（若 DNS 同时发布 `AAAA`，客户端会尝试 IPv6 并失败） | **仍未修复**；部署时只发布 `A` 记录，IPv6 监听待排期 |
+| L-8 / L-10 | 低 | 历史测试邮件权限、sshd 配置（`PermitRootLogin`、`X11Forwarding`、`AllowUsers`） | **运维侧**；属于当时私有部署的环境项，不影响仓库代码 |
+| I-1 / I-2 / I-3 | 信息 | 同机多服务、额外隧道端口、`max_connections` 与 `MemoryMax` 的容量匹配 | **环境相关**；I-3 建议按 `[memory]` 软/硬上限与 `MaxConnections` 重新核算，见[内存预算](../architecture/memory-budget.md) |
+| E-8 | 低 | 前端 `package-lock.json` 全部解析到 npmmirror 镜像，`npm audit` 在该镜像不可用 | **仍未修复**；`npm ci` 仍受 `integrity` 校验，依赖安全扫描以 `cargo audit` / 每周 RustSec 为主 |
+| E-10 | 低 | `deploy/go-live.sh` 把管理员初始密码放在命令行参数（本机 `ps` 可见） | **仍未修复**；仅影响该历史部署脚本，推荐使用 0.1.2 的 `deploy/install.sh` |
+
+> 2026-12-03 本地审计中其余项已闭环或被 0.1.0–0.1.2 的开源化工程补齐：E-4（`deny.toml` + CI）、E-5（`[profile.release]`）、E-7（`rust-toolchain.toml`）、E-9（公开仓库已中性化）、E-11（见 M-12/L-13）、E-13（发布流水线 + `SHA256SUMS`）；E-6 的 yanked 依赖已随依赖升级更新（`pin-project-lite 0.2.19`）。
+
+### 1.5 0.2.0 已交付（2026-12-19）
+
+0.2.0 已修复原 §1.3 列出的 6 个代码中危项与 L-13，并交付运维/文档材料（详见 [CHANGELOG](https://github.com/awin-g/rustmail/blob/main/CHANGELOG.md)）：
+
+| 编号 | 修复内容 | 回归测试 |
+|---|---|---|
+| M-1 | 993/995 会话建立即 `tls_active=true`；993 不宣告 `STARTTLS`、收到回 `BAD`；143 仍可 STARTTLS | `rustmail-imap/tests/session_secure.rs`、`session_starttls.rs`、POP3 `implicit_tls_listener_marks_session_secure` |
+| M-2 | `[limits] max_connections_per_ip`（默认 64）per-IP 连接上限，SMTP/IMAP/POP3 监听器生效，RAII 释放 | `rustmail-smtp/tests/serve_loop.rs`、`rustmail-imap/tests/session_serve.rs`、`rustmail-pop3/tests/serve.rs` 及限流器单测 |
+| M-3 | `[limits] rcpt_probe_threshold`（默认 10）/ `rcpt_probe_window_secs`（默认 300）：窗口内未知收件人达阈值后该 IP 一律 `450 4.7.1`，`event=rcpt_probe` | `rustmail-smtp/tests/limits_protection.rs`、`delivery/probe.rs` |
+| M-8 | `[limits] max_spool_mib`（默认 2048）：入站 DATA 逐块记账、RCPT 预检、队列/过滤器副本共用预算，超限 `452 4.3.1` | `rustmail-smtp/tests/limits_protection.rs`、`delivery/spool_budget.rs` |
+| M-9 | 认证提交的本域 `From` 必须属于当前账号（主地址/多域/别名/附加登录名/active BYOD），否则 `550 5.7.1`；畸形 `From` `550 5.6.0`；未认证入站不变 | `rustmail-smtp/tests/submission_from.rs`、`delivery/from_check.rs`、`delivery/handler/tests.rs` |
+| M-12 | systemd 新增 `ProtectKernelLogs` / `RestrictRealtime` / `RemoveIPC` / `ProtectProc` / `ProcSubset` / `SystemCallFilter=~@privileged @resources` 等；`systemd-analyze security` 2.1 → 1.4；`PrivateUsers` 因低端口绑定实测不可用而刻意不启用 | `rustmail/src/deploy_tests.rs` 4 项 + 本机 `systemd-analyze` 验证 |
+| L-13 | 单元 `Documentation=` 改为文档站 URL | `deploy_tests.rs` |
+
+- **运维/交付材料**：Docker 镜像与 compose（`Dockerfile`、`docker-compose.yml`、`docker/`、GHCR workflow）、aarch64 构建与双架构发布、备份脚本 / timer 与恢复文档、Prometheus 告警规则 / Grafana 仪表盘 / 端口巡检脚本、安全审计与文档刷新（英文 README、对比页、ROADMAP）。
+- **仍未纳入 0.2.0 / 仓库侧仍未做**：C-2/C-3 配额模型、M-13 账号锁定模型、H-6/H-7 的运维策略与内置证书指标、S-2 系统升级，以及 §1.4 的低危项；见 §1.3、§1.4 与 [ROADMAP.md](https://github.com/awin-g/rustmail/blob/main/ROADMAP.md)。
+- **运维侧残留**：H-4/H-7/M-10/M-11/M-6/M-7 与 S-2/H-6 仍取决于部署者动作；0.2.0 只交付工具与文档，不会自动修改生产环境。
+
+## 2. 审计方式与方法论
+
+- **2026-12-02 生产审计**：5 组并行只读审计（网络与协议 / Web 面板与 API / 邮件安全 / 系统与数据 / 代码与依赖）+ 1 个修复工位。生产变更由审计负责人统一执行，全部有备份与回滚步骤；证据以命令输出、日志、抓包与协议字节为准，不以猜测定级。原始记录见附录 A。
+- **2026-12-03 本地只读审计**：在独立 worktree（基线 `8b8e0c2`）上对认证/授权、协议输入、存储并发、过滤器/Web、供应链五组做静态审计 + 最小 PoC；未连接生产、未改主工作区。发现按 A/B/C/D/E 编号，修复拆成三批并各自带回归测试（`7797bc9`、`bac6305`、`4fe1458`）。
+- **本次公开更新（2026-12）**：以 v0.1.2 的代码、测试、提交历史和 CHANGELOG 为准，逐项复核「已修复 / 仍未修复 / 计划中」，把 2026-12-02 报告降级为历史快照；对仍开放项明确写「未修复」，不把计划当结果。
+- **分级口径**：严重 = 可无凭据接管或读全部邮件；高 = 可远程触发的越权、拒绝服务、绕过或数据丢失风险；中 = 需要一定条件（已认证、同机、运维配置）的越权/泄漏/绕过；低 = 需要本地或已有会话、影响有限；信息 = 设计取舍或环境记录。
+- **局限**：这是维护者自审 + 修复复核，不是第三方认证、等保测评或红队渗透测试；未做大规模洪泛 / 慢速攻击的完整量化、未做真实恢复演练（见 H-4）、未逐条映射内核 CVE；生产环境特有的配置（DNS、DMARC、nginx、备份、OS 补丁）不在公开仓库内，无法由仓库单独证明。欢迎通过 [SECURITY.md](https://github.com/awin-g/rustmail/blob/main/SECURITY.md) 的私密渠道报告遗漏或不同结论。
+- **公开原则**：不披露利用细节到可被直接滥用的程度（对已修复项给出复现思路与回归测试位置）；不包含真实域名、IP、账号、口令、私钥或生产配置。
+
+## 3. 当前正面结论（复核后）
+
+以下结论在 2026-12-02 审计实测，并在 0.1.2 代码中复核仍然成立：
+
+1. **无开放中继**：未认证匿名中继关闭，提交端口 `MAIL FROM` 必须归属已认证账号；`MAIL FROM:<>` + 外域 RCPT 返回 `550 5.7.1`。
+2. **无明文邮件端口**：不提供 143 / 110；25 端口不宣告、不接受 AUTH；587 明文 `MAIL` 返回 `530`；465/993/995 为隐式 TLS；邮件端口 TLS 全部在进程内终结（[ADR-0001](../architecture/adr/0001-tls-termination-in-process.md)）。
+3. **无 TLS 降级**：仅 TLS 1.2/1.3 且仅 AEAD；出站 rustls 强制校验证书链与主机名，MTA-STS `enforce` 下不降级。
+4. **无认证绕过**：管理 API 强制 `AdminSession`；`/api/me*` 只取会话身份；改密撤销其它会话；CSRF（`X-CSRF-Token` + `Origin` / `Sec-Fetch-Site`）与 Cookie 属性到位。
+5. **无路径穿越 / 命令执行 / SQL 注入**：路径规范化与白名单、SQL 全参数绑定、生产代码 0 处 `Command::new`；`unsafe` 全仓 0 处。
+6. **资源与内存有边界**：每连接内存预算、IMAP 未认证 8 KiB 字面量上限、认证并发闸门（协议 2 + 面板 2）、有界等待队列、队列与连接硬上限、单封 50 MiB 流式处理。
+7. **邮件认证链完整**：入站 SPF/DKIM/DMARC 校验并写 `Authentication-Results`，出站 DKIM 签名，MTA-STS 发布与出站强制；Received 链严格消毒。
+8. **崩溃安全**：投递落盘后 ack；`kill -9` 注入测试中 ack 数 = 磁盘数 = 重启后可读消息数；索引可自愈。
+9. **依赖与供应链**：0 个已知可利用漏洞；`Cargo.lock` 入库；CI 有 fmt / clippy / test / rustdoc / release-build / MSRV / cargo-deny / 前端 / 文档站 / 部署模板任务；每周 RustSec 扫描。
+10. **历史生产证据**：2026-12-02 审计在生产上验证了面板鉴权、SMTP/面板 fail2ban、XFF 白名单、ufw 跨 jail 去重与关键端口矩阵，详见附录 A §4–§5。
+
+## 4. 如何自行核验
+
+```bash
+# 代码与测试（0.2.0 基线：2,030 个测试）
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+
+# 依赖与供应链
+cargo audit
+cargo deny check
+
+# 部署模板与 fail2ban 规则
+./deploy/check-web-config.sh
+python3 deploy/fail2ban/tests/test_rustmail_filter.py
+```
+
+- 已修复项对应的测试位置见 §1.1 / §1.2 表格；历史生产验证的命令与输出见附录 A §4–§5。
+- 安全设计细节见[安全设计](../architecture/security.md)、[管理 API 契约](../architecture/web-api.md)、[配置参考](../deployment/configuration.md)。
+- 漏洞报告请走 [SECURITY.md](https://github.com/awin-g/rustmail/blob/main/SECURITY.md) 的 **GitHub Security Advisories** 私密渠道，不要公开 issue。
+
+## 5. 相关文档
+
+- [安全设计](../architecture/security.md) — 最小权限、会话/CSRF、口令、认证成本控制
+- [管理 API 契约](../architecture/web-api.md) — 鉴权、限流、错误码
+- [防火墙与防爆破](../deployment/firewall.md) — fail2ban 与封禁
+- [备份与恢复](../deployment/backup-restore.md) — H-4 的运维落地
+- [监控与可观测性](../operations/observability.md) — 指标、日志与告警
+- [路线图](https://github.com/awin-g/rustmail/blob/main/ROADMAP.md) — 0.2.0 / 0.3.0 / 0.4.0 / 1.0 与明确不做
+- [更新日志](https://github.com/awin-g/rustmail/blob/main/CHANGELOG.md) — 各版本修复记录
+- [安全策略](https://github.com/awin-g/rustmail/blob/main/SECURITY.md) — 报告方式、支持版本与协调披露
+
+---
+
+## 附录 A：2026-12-02 原始审计（历史快照）
+
+> **以下为 2026-12-02 审计报告的原始内容，按当时状态记录，未随 0.1.2 更新。**
+> 其中的「未修复」标记只代表 2026-12-02 当天的状态（例如 H-5 当时未修复，现已在 v0.1.2 修复）：H-5、A-1…A-6、B-1/B-2/B-8、C-1、D-1 已在 0.1.x 修复，M-1/M-2/M-3/M-8/M-9/M-12 已在 0.2.0 修复，其余见正文 §1.3–§1.4。原始报告的内部节号（§1–§8）保持不变，供历史追溯。
+> 附录中的生产环境、命令输出与路径均为当时的审计记录；`<server-ip>`、`<test-host>`、`example.com`、`203.0.113.x` 等均为占位符或文档保留地址。
+
 - 审计日期：2026-12-02（生产已上线运行，含真实邮件）
-- 审计对象：`rustmail`（Rust 邮件服务器，仓库 `rustmail 仓库`）+ 生产 VPS `<server-ip>`（Ubuntu 20.04，1 vCPU / 981MB / 14G）
+- 审计对象：`rustmail`（Rust 邮件服务器，公开仓库）+ 生产 VPS `<server-ip>`（Ubuntu 20.04，1 vCPU / 981MB / 14G）
 - 审计方式：5 组并行只读审计（网络与协议 / Web 面板与 API / 邮件安全 / 系统与数据 / 代码与依赖）+ 1 个修复工位；生产变更由审计负责人统一执行，全部可回滚
 - 结论：**未发现“无需凭据即可直接接管主机/读取全部邮件”的严重漏洞；发现 1 个严重越权（面板管理 API 缺管理员校验，已修复并部署）、7 个高危（其中 3 个已修复部署）、13 个中危（2 个已修复）、若干低危/信息项**。
 
@@ -9,7 +196,7 @@
 
 ---
 
-## 1. 结论摘要
+### 1. 结论摘要
 
 1. **最严重问题已修复**：面板 `AdminSession` 提取器只校验“已登录”，**不校验 `is_admin`**。任意启用的邮箱账号（生产 2 个账号中 1 个非管理员）登录面板后可调用全部管理 API、给自己 `is_admin=true`、重置管理员密码 → 完全接管面板。已拆分 `Session`/`AdminSession` 两层鉴权并部署（`crates/rustmail-web/src/guard.rs`），单测 + 全量测试验证。
 2. **已知缺口 #1 已闭环**：SMTP 认证失败日志原先没有 `peer`（生产 7 天 114 条无 peer），fail2ban 封不了 SMTP 暴破源，账号仍可被 5 次错误密码锁定 15 分钟。现已补 `peer`+`session`、filter 覆盖 SMTP/面板登录，**生产实测：3 次错误 AUTH → 该 IP 被 ufw DENY 封禁**。
@@ -22,7 +209,7 @@
 
 ---
 
-## 2. 分级问题总表
+### 2. 分级问题总表
 
 | 级别 | 编号 | 问题 | 位置/证据 | 状态 |
 |---|---|---|---|---|
@@ -45,7 +232,7 @@
 | 中 | M-8 | 出站队列/spool 无磁盘上限（100000 × 50MB vs 盘余 6.6G） | `max_queue_items=100000` | 未修复 |
 | 中 | M-9 | 认证用户可伪造同域 `From`（只校验信封 MAIL FROM，DKIM 仍对齐） | `delivery/handler.rs:440-469`、`mailauth.rs:317` | 未修复 |
 | 中 | M-10 | 无监控/告警体系（证书、队列、RSS、fail2ban 均无告警） | 无 prometheus/alerting 配置 | 未修复 |
-| 中 | M-11 | 面板明文口令副本 `/root/ops-example/admin-password.txt` 长期留存 | `ls -l /root/ops-example/` | 未修复（建议删/移） |
+| 中 | M-11 | 面板明文口令副本 `/root/<ops-dir>/admin-password.txt` 长期留存 | `ls -l /root/<ops-dir>/` | 未修复（建议删/移） |
 | 中 | M-12 | systemd 沙箱剩余差距（ProtectKernelLogs/RemoveIPC/RestrictRealtime/无出站限制） | `systemd-analyze security` 2.1 | 未修复（低风险） |
 | 中 | M-13 | 账号锁定 5 次/15min 可被分布式源触发（`bantime.increment` 仅部分缓解） | `rustmail-auth/src/store.rs:28-32` | 部分缓解（§6 评估） |
 | 低 | L-1 | `rsa 0.9.10` RUSTSEC-2023-0071（Marvin 时序） | `cargo tree -i rsa` | **已修复**：升级 `rsa 0.10`（2026-12-03，`cargo deny check` 通过） |
@@ -62,19 +249,19 @@
 | 低 | L-12 | DMARC 无 TLS-RPT（`_smtp._tls` 未发布）；MTA-STS 仍 `mode=testing`；无 DANE/TLSA | `dig`/`curl` | 建议（见 §6 enforce 前置） |
 | 低 | L-13 | 二进制 755、`Documentation=` 指向不存在的 `/opt/rustmail/docs` | `systemctl cat` | 建议 |
 | 低 | L-14 | 入站无 IPv6 监听（`AAAA` 解析到生产但无监听） | `ss -tln` | 记录 |
-| 信息 | I-1 | EasyTier 额外暴露 11010–11012(tcp)/11012+49160–49200(udp)，15888 监听未放行 | `ss`/`ufw` | 记录 |
+| 信息 | I-1 | 管理隧道额外暴露 11010–11012(tcp)/11012+49160–49200(udp)，15888 监听未放行 | `ss`/`ufw` | 记录 |
 | 信息 | I-2 | 同机多服务（fxa-rs/mariadb/syncserver/vaultwarden）共享 981MB 内存 | — | 记录 |
 | 信息 | I-3 | `max_connections=1024` 与 `MemoryMax=200M` 不匹配（满载先 OOM） | 配置 | 记录 |
 | 信息 | I-4 | `per_connection_memory_kib` 只有配置项与面板展示，未在连接层实施 | 全仓 | 建议 |
+| 信息 | I-5 | `grep TODO/FIXME` 源码 0 处 | `grep -rn` | 已验证 |
 
 > **2026-12-03 更新**：I-4 已修复——IMAP 解析层按 `per_connection_memory_kib` 推导内联字面量上限并在分帧阶段执行，见 [`imap-core.md`](../protocols/imap-core.md) §13.2。
-| 信息 | I-5 | `grep TODO/FIXME` 源码 0 处 | `grep -rn` | 已验证 |
 
 ---
 
-## 3. 关键发现详情（证据 / 影响 / 复现 / 修复）
+### 3. 关键发现详情（证据 / 影响 / 复现 / 修复）
 
-### 3.1 S-1 面板管理 API 缺管理员校验（严重，已修复）
+#### 3.1 S-1 面板管理 API 缺管理员校验（严重，已修复）
 
 **证据**
 
@@ -111,7 +298,7 @@ impl FromRequestParts<AppState> for AdminSession {
 
 **验证**：`crates/rustmail-web/tests/security.rs::non_admin_session_is_forbidden_from_admin_api`（17/17 通过）——非管理员对 users/audit/queue/stats/metrics/domains/aliases 的 GET/POST/PATCH/DELETE 全部 403，`/api/me` 仍 200，管理员访问仍 200；`filter_matrix` 12 个用户级过滤器用例保持通过。
 
-### 3.2 S-2 系统补丁通道缺失（严重，未修复）
+#### 3.2 S-2 系统补丁通道缺失（严重，未修复）
 
 **证据**
 
@@ -127,7 +314,7 @@ $ systemctl status unattended-upgrades → active，但 /var/log/unattended-upgr
 
 **建议**：优先 `do-release-upgrade` 到 22.04/24.04（或挂 ESM + 装 `linux-image-generic` 并重启）；升级前先做 §4.2 的备份与演练，并预留停机窗口（1 vCPU/981MB 需注意内存）。
 
-### 3.3 H-1 SMTP 认证失败无 `peer`（高，已修复并实测）
+#### 3.3 H-1 SMTP 认证失败无 `peer`（高，已修复并实测）
 
 **证据（修复前）**
 
@@ -147,7 +334,7 @@ $ … | tail -1
 {"timestamp":"2026-12-02T11:43:31.799746Z","level":"WARN","fields":{"message":"SMTP 认证失败","event":"auth_failure","peer":"<test-host>","session":"s-092775-000001","user":"audit-nouser-xyz","error":"凭据无效","attempts":1},"target":"rustmail_smtp::delivery::handler"}
 ```
 
-**生产实测封禁**（非白名单源 `<test-host>`，经 EasyTier 隧道连 587 STARTTLS + AUTH 错误口令；账号用不存在用户避免锁真实账号）：
+**生产实测封禁**（非白名单源 `<test-host>`，经 测试隧道连 587 STARTTLS + AUTH 错误口令；账号用不存在用户避免锁真实账号）：
 
 ```text
 3 次 535 5.7.8 后：
@@ -164,7 +351,7 @@ NOTICE [rustmail] Ban <test-host>
 
 **测试**：`crates/rustmail-smtp/src/delivery/handler/tests.rs` 新增 4 个测试，用 `tracing-subscriber` JSON 捕获层断言 `peer` 为 IP（不含端口）、`session` 同连接稳定、`target` 可定位、message 与 peer 之间无 `}`（保证 fail2ban `[^}]*` 能命中）。
 
-### 3.4 H-2 XFF 伪造与 `/api/metrics` 越界（高，已修复并实测）
+#### 3.4 H-2 XFF 伪造与 `/api/metrics` 越界（高，已修复并实测）
 
 **证据（修复前）**
 
@@ -186,7 +373,7 @@ $ curl -o /dev/null -w '%{http_code}' -H 'X-Forwarded-For: 127.0.0.1' …/api/me
 $ curl -o /dev/null -w '%{http_code}' https://mail.example.com/                               → 200（面板正常）
 ```
 
-### 3.5 H-3 面板登录失败无 fail2ban（高，已修复并实测）
+#### 3.5 H-3 面板登录失败无 fail2ban（高，已修复并实测）
 
 **证据**：旧 filter 只匹配 `IMAP|POP3 认证失败`；面板失败日志为 `{"message":"管理面板登录失败","peer_ip":"…","target":"web"}`，jail 计数不增长；面板自身限速 5 次/10min 后才锁 15 分钟，但 5 次错误口令可直接把 admin 打锁（账号级锁定同样生效）。
 
@@ -196,7 +383,7 @@ $ curl -o /dev/null -w '%{http_code}' https://mail.example.com/                 
 
 **filter 回归**：`fail2ban-regex` 对 6 行合成样本（IMAP 失败、POP3 失败带端口、SMTP 失败、面板失败、SMTP 成功、IMAP 成功）→ **4 matched / 2 missed**（成功行不误封）；对生产真实 12 行样本 → 2 matched（历史 SMTP 失败无 peer 行不命中，符合预期）。
 
-### 3.6 H-5 认证限流无超时可饿死全站 IO（高，未修复，方案已给出）
+#### 3.6 H-5 认证限流无超时可饿死全站 IO（高，未修复，方案已给出）
 
 **证据**
 
@@ -215,7 +402,7 @@ pub fn acquire(&self) -> AuthPermit<'_> {
 
 **建议修复**（未实施，风险/收益需单独评审）：`acquire` 改 `wait_timeout` + 有界等待队列（如最多 4 个等待者），超限直接返回 `454 4.7.0`（SMTP）/`NO [UNAVAILABLE]`（IMAP）；或把 argon2 挪到专用有界线程池；并评估 `max_blocking_threads` 提到 32。测试点：并发 32 次认证期间 `spawn_blocking` 的 store 读 P99 <1s。
 
-### 3.7 H-6 DMARC 形同虚设（高，未修复，策略建议）
+#### 3.7 H-6 DMARC 形同虚设（高，未修复，策略建议）
 
 **证据**
 
@@ -229,7 +416,7 @@ $ dig +short TXT _dmarc.example.com        → "v=DMARC1; p=none; rua=mailto:adm
 
 **建议**：先 `p=quarantine; adkim=r; aspf=r` 并观察 `rua` 报告（需先确认 `admin@example.com` 可收报告）；再 `dmarc_enforce=true`（先仅 reject 域）；稳定后 `p=reject; sp=reject`。另建议 `_smtp._tls`（TLS-RPT）先落接收端再发布，MTA-STS 转 enforce 的前置条件（见 §6）。
 
-### 3.8 M-1 993 隐式 TLS 未置 `tls_active`（中，未修复）
+#### 3.8 M-1 993 隐式 TLS 未置 `tls_active`（中，未修复）
 
 **证据**：993 隐式 TLS 连接 greeting 里宣告 `STARTTLS`，发 `a1 STARTTLS` 返回 `a1 OK Begin TLS negotiation now` 并进入二层 TLS；`session/mod.rs:280-315` 依 `tls_active` 判定，`app.rs:545` 硬编码 `allow_plaintext_login: true`，993 会话未标记已加密。
 
@@ -237,7 +424,7 @@ $ dig +short TXT _dmarc.example.com        → "v=DMARC1; p=none; rua=mailto:adm
 
 **建议修复**：为 993 会话注入 `tls_active=true`、`allow_plaintext_login=false`；测试：993 `CAPABILITY` 不含 STARTTLS、发 STARTTLS 回 `BAD`、保留 `AUTH=PLAIN`。
 
-### 3.9 M-4 ufw 跨 jail 误删（中，已修复并实测）
+#### 3.9 M-4 ufw 跨 jail 误删（中，已修复并实测）
 
 **证据**
 
@@ -265,17 +452,17 @@ $ ufw status | grep 203.0.113.96
 <server-ip>  REJECT   203.0.113.96     # sshd 封禁保留
 ```
 
-### 3.10 M-5/M-7/L-7 密钥与数据文件权限（已修 / 建议）
+#### 3.10 M-5/M-7/L-7 密钥与数据文件权限（已修 / 建议）
 
 - M-5 已修：`/etc/nginx/cert/*.key` 原 `-rw-r--r-- root root` → `chmod 600`（nginx master 以 root 读取，worker 继承，不影响 reload）。
 - L-7 已修：`/var/lib/rustmail/rustmail.db` 原 644 → 600（目录 700 兜底，仍建议收紧）。
-- M-7 未修：`/etc/rustmail/config.toml` 内联两个域的 DKIM 私钥明文（640 root:rustmail），且与 `/etc/rustmail/dkim/*.pem`（600 rustmail）重复。建议改用 `dkim_keys.key_path` 引用文件，配置里只留路径；两域共用一把 key 也建议拆分（便于轮换与隔离）。
+- M-7 未修：`/etc/rustmail/config.toml` 内联两个域的 DKIM 私钥明文（640 root:rustmail），且与 `/etc/rustmail/dkim/*.pem`（600 rustmail）重复。建议改用 `[[mailauth.dkim_keys]]` 的 `private_key_path` 引用文件，配置里只留路径；两域共用一把 key 也建议拆分（便于轮换与隔离）。
 
 ---
 
-## 4. 修复与生产变更
+### 4. 修复与生产变更
 
-### 4.1 代码修复（工作区，未 commit）
+#### 4.1 代码修复（工作区，未 commit）
 
 | 文件 | 改动 | 测试 |
 |---|---|---|
@@ -301,7 +488,7 @@ deploy/fail2ban/tests/test_rustmail_filter.py              → 16/16（本机无
 
 > 说明：全量测试早期在极重负载下偶发 1 例 `rustmail-store --test append_concurrency::append_during_mailbox_rename_stays_consistent` 失败，单独连跑 3 次均通过（并发时序 flaky，与本次改动无关）；最终全量 run 一次全绿。未 `git commit`（按要求）。
 
-### 4.2 生产变更清单（全部可回滚）
+#### 4.2 生产变更清单（全部可回滚）
 
 | # | 变更 | 命令/证据 | 回滚 |
 |---|---|---|---|
@@ -326,7 +513,7 @@ fail2ban                                 → rustmail、sshd 两 jail active，B
 
 ---
 
-## 5. 已验证无问题清单（实际执行/核对，非理论）
+### 5. 已验证无问题清单（实际执行/核对，非理论）
 
 **网络与协议（A 组）**
 
@@ -384,7 +571,7 @@ fail2ban                                 → rustmail、sshd 两 jail active，B
 
 ---
 
-## 6. 剩余风险与建议（按优先级）
+### 6. 剩余风险与建议（按优先级）
 
 1. **S-2 系统补丁**：`do-release-upgrade` 或 ESM + `linux-image-generic`，规划停机窗口；升级前先落地 §6.2 备份。
 2. **H-4 备份**（建议本周内）：`/var/lib/rustmail`（DB+索引+Maildir）、`/etc/rustmail`、`/etc/nginx`、`/etc/fail2ban` 每日增量到异机（测试机），加密 + 保留 30 天；**必须做一次真实恢复演练**（当前只有上线时一次性 tgz，未加密、单盘单机）。
@@ -394,21 +581,21 @@ fail2ban                                 → rustmail、sshd 两 jail active，B
 6. **M-1/M-2/M-3**：993 `tls_active`；per-IP 连接/认证限速；RCPT 枚举缓解（未知用户先 250 后拒收 + 速率限制）。
 7. **账号锁定评估（用户点名）**：现状 5 次/10min 账号级硬锁 15min。分布式源（多个 IP 各 1 次）仍可锁账号。**建议改为**：per-IP 指数退避（fail2ban 已加 `bantime.increment`）+ 账号级软延迟（如失败后下次认证前强制 1–5s）+ 保留硬锁仅用于“同 IP 连续失败”场景；管理员账号单独收紧（如锁定阈值 3 且要求 TOTP 解锁）。改动需回归 `rustmail-auth` 现有测试。
 8. **M-4 已修**：仓库与生产均记录 destination 方案；`deploy/README §5.1` 含对账与回滚。
-9. **M-6/M-7/M-8/M-10/M-11**：nginx worker 降权（需核查各 vhost 与日志权限）；DKIM 改 key 文件引用并分域；队列磁盘配额；监控告警（证书/队列/RSS/fail2ban）；删除 `/root/ops-example/admin-password.txt` 明文副本。
+9. **M-6/M-7/M-8/M-10/M-11**：nginx worker 降权（需核查各 vhost 与日志权限）；DKIM 改 key 文件引用并分域；队列磁盘配额；监控告警（证书/队列/RSS/fail2ban）；删除 `/root/<ops-dir>/admin-password.txt` 明文副本。
 10. **MTA-STS enforce**：技术前置已满足（25 TLS1.3 + 证书 SAN + 策略 id/格式/HTTPS 合规），但仍缺：TLS-RPT（硬前置）、证书续期可靠性、观察期；建议补完后再 `mode=enforce` 且 `max_age 86400→604800`。
 11. **低危批量**：`per_connection_memory_kib` 落地；`__Host-` Cookie；CSRF token 轮换；`audit.jsonl` logrotate；`sshd` 收紧（`prohibit-password`、`X11Forwarding no`、`AllowUsers`）；`/api/health` 收敛；`Cargo.toml` 加 `[profile.release]`/`deny.toml`/`audit.toml` 基线。
 
 ---
 
-## 7. 团队分工与产出
+### 7. 团队分工与产出
 
 | 组 | 负责人 | 范围 | 产出 |
 |---|---|---|---|
-| A 网络与协议 | `audit-net` | 5 端口 TLS/证书、开放中继、AUTH、IMAP/POP3 状态机、资源上限 | 笔记 `/tmp/opencode/audit/A-net.md`（454 行）；30 项“已验证无问题” |
-| B Web 面板与 API | `audit-web` | 鉴权/会话/Cookie/CSRF/XSS/IDOR/限速/nginx/CSP | 笔记 `/tmp/opencode/audit/B-web.md`（18KB）；发现 S-1/H-2/H-3 等 |
-| C 邮件安全 | `audit-mailsec` | SPF/DKIM/DMARC/MTA-STS/Received/转发 | 笔记 `/tmp/opencode/audit/C-mailsec.md`（213 行）；30 项已验证；发现 H-6 |
-| D 系统与数据 | `audit-sys` | 权限/密钥/备份/systemd/fail2ban/磁盘/补丁/SSH | 笔记 `/tmp/opencode/audit/D-sys.md`；发现 S-2/H-4/M-4 等 |
-| E 代码与依赖 | `audit-code` | cargo audit/deny、unsafe、注入/穿越、错误泄露、panic、供应链、测试 | 笔记 `/tmp/opencode/audit/E-code.md`（148 行）；发现 H-5、L-1/L-2 |
+| A 网络与协议 | `audit-net` | 5 端口 TLS/证书、开放中继、AUTH、IMAP/POP3 状态机、资源上限 | 审计笔记（内部过程记录，不随仓库发布）；30 项“已验证无问题” |
+| B Web 面板与 API | `audit-web` | 鉴权/会话/Cookie/CSRF/XSS/IDOR/限速/nginx/CSP | 审计笔记（内部过程记录，不随仓库发布）；发现 S-1/H-2/H-3 等 |
+| C 邮件安全 | `audit-mailsec` | SPF/DKIM/DMARC/MTA-STS/Received/转发 | 审计笔记（内部过程记录，不随仓库发布）；30 项已验证；发现 H-6 |
+| D 系统与数据 | `audit-sys` | 权限/密钥/备份/systemd/fail2ban/磁盘/补丁/SSH | 审计笔记（内部过程记录，不随仓库发布）；发现 S-2/H-4/M-4 等 |
+| E 代码与依赖 | `audit-code` | cargo audit/deny、unsafe、注入/穿越、错误泄露、panic、供应链、测试 | 审计笔记（内部过程记录，不随仓库发布）；发现 H-5、L-1/L-2 |
 | 修复工位 | `fix-smtp-peer` | SMTP `peer`/`session` + filter 仓库化 + 测试 | 4 个 SMTP 测试；`deploy/fail2ban/` |
 | 审计负责人 | 独立安全审计 | 汇总定级、面板鉴权修复、生产变更与验证、报告 | 本报告 |
 
@@ -416,15 +603,15 @@ fail2ban                                 → rustmail、sshd 两 jail active，B
 
 ---
 
-## 8. 附录
+### 8. 附录
 
-### 8.1 审计环境与限制
+#### 8.1 审计环境与限制
 
-- 本机 Arch Linux（30G 内存）作为外部视角；生产 `ssh root@<server-ip>`（Ubuntu 20.04）；测试机（`<test-host>`，EasyTier 隧道）作为非白名单测试源。
+- 本机 Arch Linux（30G 内存）作为外部视角；生产 `ssh root@<server-ip>`（Ubuntu 20.04）；测试机（`<test-host>`，测试隧道）作为非白名单测试源。
 - 限制：未用真实口令登录面板（避免账号锁定/fail2ban）；未做大规模洪泛/慢速攻击实测（1 vCPU 生产 + 授权边界）；未做真实恢复演练；未复现测试机侧证书续期执行；未逐条映射内核 CVE。
 - 审计期间事故：本机 `/tmp`（16G tmpfs）被并行 agent 的编译产物写满 → 全队命令中断约 10 分钟；清理后按新规范改用 `$HOME/.cache` 构建，生产未受影响。
 
-### 8.2 关键命令速查（复现用）
+#### 8.2 关键命令速查（复现用）
 
 ```bash
 # 协议/TLS
@@ -442,7 +629,7 @@ journalctl -u rustmail -o cat | grep '"SMTP 认证失败"' | tail -1
 sqlite3 -readonly /var/lib/rustmail/rustmail.db "SELECT username,failed_attempts,locked_until,is_admin,enabled FROM users;"
 ```
 
-### 8.3 生产备份清单（本次审计产生的回滚点）
+#### 8.3 生产备份清单（本次审计产生的回滚点）
 
 ```text
 /root/rustmail-audit-backup-20261202193532/   # 原二进制 b6a0ee9c、原 fail2ban filter/jail.local、config.toml

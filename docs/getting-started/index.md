@@ -6,6 +6,7 @@
 |---|---|
 | [快速开始](quickstart.md) | 10 分钟内在本机起一个测试实例（自带自签证书、高位端口），验证 SMTP/IMAP 与面板 |
 | [客户端配置](clients.md) | Thunderbird / Outlook / Apple Mail / 移动端 的服务器地址、端口、加密方式与常见坑 |
+| [和其他邮件服务器对比](comparison.md) | 和 Postfix + Dovecot、Mailcow、Docker Mailserver、Maddy 的取舍，以及什么时候**别**选 rustmail |
 
 装到真实域名、对外提供服务请直接看[部署总览](../deployment/index.md)。
 
@@ -46,5 +47,7 @@ SMTP、IMAP、POP3、出站队列、定时任务和管理 API 全在**一个二�
 
 - [快速开始](quickstart.md)
 - [客户端配置](clients.md)
+- [和其他邮件服务器对比](comparison.md)
 - [部署总览](../deployment/index.md)
 - [配置参考](../deployment/configuration.md)
+- [路线图（GitHub）](https://github.com/awin-g/rustmail/blob/main/ROADMAP.md)

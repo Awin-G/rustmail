@@ -39,7 +39,8 @@ pub use error::{ParseError, SessionError};
 pub use maildrop::{Maildrop, MaildropStats, SnapshotEntry, StreamMode};
 pub use protocol::{Command, DotStuffer, ResponseCode, parse_line};
 pub use serve::{
-    ConnectionContext, SHUTDOWN_GRACE, Server, serve_connection, serve_secure_connection,
+    ConnectionContext, PerIpLimiter, PerIpPermit, SHUTDOWN_GRACE, Server, serve_connection,
+    serve_secure_connection,
 };
 pub use session::{ServerConfig, Session, SessionLocks, Shutdown, State};
 pub use transport::{

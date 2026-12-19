@@ -58,6 +58,14 @@
 
 一台服务器、一个邮件域，`[server] hostname` 指向 `mail.example.com`，`domains = ["example.com", "mail.example.com"]`。运维面最小：一个 systemd 单元、一份证书、一套 DNS 记录。
 
+### 一键安装脚本（推荐 VPS 生产）
+
+`deploy/install.sh` 把上面的 10 步做成 9 步交互向导（域名 → TLS → 管理员 → 二进制 → 配置 → DKIM → systemd/nginx + 自检），支持 `--dry-run`、`--repair`、`--uninstall`、`--prefix` 与按架构自动选包，结束时打印 DNS 清单。见 [一键安装（推荐）](one-click.md)。
+
+### Docker / docker compose
+
+想先评估、或在已有 Docker 的宿主机上跑，用官方镜像 `ghcr.io/awin-g/rustmail` + 仓库自带的 `docker-compose.yml`（内置 nginx 面板 sidecar、命名卷持久化、`init` 首次初始化），见 [Docker 部署](docker.md)。注意：容器部署同样需要自己完成 DNS、证书与 25 端口出站，且不内置 ACME。
+
 ### 单机多域
 
 在 `[server] domains` 里列出多个域，同一账号在任意域下都可寻址；证书需要覆盖全部 `hostname` 与 `domains`（含 `mta-sts.<domain>`）。多域不增加进程，只增加证书 SAN 与 DNS 记录维护量。
@@ -111,7 +119,10 @@
 - [反向代理](reverse-proxy.md)
 - [DNS 记录](dns.md)
 - [防火墙与防爆破](firewall.md)
+- [一键安装（推荐）](one-click.md)
+- [Docker 部署](docker.md)
 - [备份与恢复](backup-restore.md)
 - [升级](upgrade.md)
+- [可观测性与告警](../operations/observability.md)
 - [排错](troubleshooting.md)
 - [架构总览](../architecture/overview.md)

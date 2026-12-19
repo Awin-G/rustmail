@@ -84,6 +84,24 @@ pub struct LimitsConfig {
     pub max_message_size: u64,
     pub max_recipients: usize,
     pub max_connections: usize,
+    /// 每个来源 IP 的同时连接上限（SMTP/IMAP/POP3 监听器各自独立计数）。
+    ///
+    /// 全局 `max_connections` 仍是硬上限；本项防止单个 IP 占满全部连接
+    /// （安全审计 M-2）。默认 64，范围 `1..=max_connections`。
+    pub max_connections_per_ip: usize,
+    /// 每来源 IP 在一个窗口内允许的"未知本地收件人"RCPT 次数（安全审计 M-3）。
+    ///
+    /// 超过后该 IP 在窗口剩余时间内的 RCPT 一律临时拒绝（`450 4.7.1`），
+    /// 日志记 `event=rcpt_probe`；不改变未知收件人本身的 `550 5.1.1` 语义。
+    /// 默认 10，范围 1..=1000。
+    pub rcpt_probe_threshold: u32,
+    /// 未知收件人探测计数窗口（秒）。默认 300，范围 1..=86400。
+    pub rcpt_probe_window_secs: u64,
+    /// spool（出站队列 + DATA 临时文件）磁盘上限（MiB，安全审计 M-8）。
+    ///
+    /// 入队前按目录实际占用检查；超限时 `DATA`/`RCPT` 返回 `452 4.3.1`
+    /// 临时失败，让对端稍后重试。默认 2048，范围 1..=65536。
+    pub max_spool_mib: u64,
     pub idle_timeout_secs: u64,
     pub read_timeout_secs: u64,
     pub per_connection_memory_kib: u64,
@@ -103,6 +121,10 @@ impl Default for LimitsConfig {
             max_message_size: 50 * 1024 * 1024,
             max_recipients: 100,
             max_connections: 2048,
+            max_connections_per_ip: 64,
+            rcpt_probe_threshold: DEFAULT_RCPT_PROBE_THRESHOLD,
+            rcpt_probe_window_secs: DEFAULT_RCPT_PROBE_WINDOW_SECS,
+            max_spool_mib: DEFAULT_MAX_SPOOL_MIB,
             idle_timeout_secs: 1800,
             read_timeout_secs: 300,
             per_connection_memory_kib: 256,
@@ -111,6 +133,19 @@ impl Default for LimitsConfig {
         }
     }
 }
+
+/// `[limits] rcpt_probe_threshold` 默认值（每 IP 每窗口允许的未知收件人数）。
+pub const DEFAULT_RCPT_PROBE_THRESHOLD: u32 = 10;
+/// `[limits] rcpt_probe_threshold` 上限。
+pub const MAX_RCPT_PROBE_THRESHOLD: u32 = 1000;
+/// `[limits] rcpt_probe_window_secs` 默认值（5 分钟）。
+pub const DEFAULT_RCPT_PROBE_WINDOW_SECS: u64 = 300;
+/// `[limits] rcpt_probe_window_secs` 上限（一天）。
+pub const MAX_RCPT_PROBE_WINDOW_SECS: u64 = 86_400;
+/// `[limits] max_spool_mib` 默认值（2 GiB）。
+pub const DEFAULT_MAX_SPOOL_MIB: u64 = 2048;
+/// `[limits] max_spool_mib` 上限（64 GiB）。
+pub const MAX_SPOOL_MIB_CAP: u64 = 65_536;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -571,6 +606,27 @@ impl Config {
             return Err(ConfigError::Invalid(
                 "limits.max_connections 不能为 0".into(),
             ));
+        }
+        if l.max_connections_per_ip == 0 || l.max_connections_per_ip > l.max_connections {
+            return Err(ConfigError::Invalid(format!(
+                "limits.max_connections_per_ip 必须在 1..={} 之间（不能超过 limits.max_connections）",
+                l.max_connections
+            )));
+        }
+        if l.rcpt_probe_threshold == 0 || l.rcpt_probe_threshold > MAX_RCPT_PROBE_THRESHOLD {
+            return Err(ConfigError::Invalid(format!(
+                "limits.rcpt_probe_threshold 必须在 1..={MAX_RCPT_PROBE_THRESHOLD}"
+            )));
+        }
+        if l.rcpt_probe_window_secs == 0 || l.rcpt_probe_window_secs > MAX_RCPT_PROBE_WINDOW_SECS {
+            return Err(ConfigError::Invalid(format!(
+                "limits.rcpt_probe_window_secs 必须在 1..={MAX_RCPT_PROBE_WINDOW_SECS} 秒"
+            )));
+        }
+        if l.max_spool_mib == 0 || l.max_spool_mib > MAX_SPOOL_MIB_CAP {
+            return Err(ConfigError::Invalid(format!(
+                "limits.max_spool_mib 必须在 1..={MAX_SPOOL_MIB_CAP}"
+            )));
         }
         if l.per_connection_memory_kib == 0 || l.per_connection_memory_kib > 64 * 1024 {
             return Err(ConfigError::Invalid(

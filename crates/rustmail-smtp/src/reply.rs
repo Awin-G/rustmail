@@ -77,6 +77,12 @@ impl EnhancedStatus {
     pub const SERVICE_UNAVAILABLE: Self = Self::new(4, 3, 0);
     /// `X.3.1`：优雅关停中（smtp-core §11.2 的 `421 4.3.1`）。
     pub const SERVICE_SHUTDOWN: Self = Self::new(4, 3, 1);
+    /// `X.3.1 Mail system full`（RFC 3463 §3.3）：spool 磁盘上限（安全审计 M-8 的 `452 4.3.1`）。
+    pub const MAIL_SYSTEM_FULL: Self = Self::new(4, 3, 1);
+    /// 临时策略限速（安全审计 M-3 的 RCPT 探测限速 `450 4.7.1`）。
+    pub const TEMP_POLICY: Self = Self::new(4, 7, 1);
+    /// 单 IP 连接数超限（安全审计 M-2 的 `421 4.7.0`）。
+    pub const CONNECTION_LIMIT: Self = Self::new(4, 7, 0);
     pub const LOCAL_ERROR: Self = Self::new(4, 3, 0);
 }
 

@@ -1,0 +1,49 @@
+# Docker 构建上下文排除项（减小上下文、避免把本机产物/密钥带进镜像）
+
+# 版本控制与 CI
+.git
+.gitignore
+.github
+
+# 构建产物与缓存
+target
+**/target
+site
+web/node_modules
+web/dist
+**/node_modules
+
+# 文档、压测与测试（运行时不需要）
+docs
+benches
+tests
+*.md
+!docker/certs/README.md
+!docker/*.md
+LICENSE
+
+# 运行时/本地配置与密钥（任何情况下都不进镜像；证书在容器初始化时生成或由 docker/certs 挂载）
+.env
+.env.*
+docker/certs
+docker/secrets
+*.pem
+*.key
+*.p12
+*.pfx
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+.credentials
+*.log
+*.local.toml
+
+# 本地组装 compose 文件与编辑器/系统杂物
+docker-compose.override.yml
+.DS_Store
+.idea
+.vscode
+*.swp
+*~

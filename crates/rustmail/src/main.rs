@@ -14,6 +14,8 @@ use std::path::PathBuf;
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 mod app;
+#[cfg(test)]
+mod deploy_tests;
 #[allow(dead_code)] // 计数器与 /metrics 端点由服务接入
 mod metrics;
 mod mtasts;

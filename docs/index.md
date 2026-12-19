@@ -23,14 +23,15 @@ hide:
 === "下载发布二进制（推荐）"
 
     ```bash
-    # glibc ≥ 2.31，x86_64；发布包含二进制、配置示例、systemd 单元与 nginx 模板
-    V=0.1.2
-    curl -LO https://github.com/awin-g/rustmail/releases/download/v${V}/rustmail-${V}-x86_64-linux-gnu.tar.gz
+    # glibc ≥ 2.31；x86_64 / aarch64（按 uname -m 选包）；发布包含二进制、配置示例、systemd 单元与 nginx 模板
+    V=0.2.0
+    case "$(uname -m)" in x86_64|amd64) A=x86_64 ;; aarch64|arm64) A=aarch64 ;; *) echo 不支持的架构 ;; esac
+    curl -LO https://github.com/awin-g/rustmail/releases/download/v${V}/rustmail-${V}-${A}-linux-gnu.tar.gz
     curl -LO https://github.com/awin-g/rustmail/releases/download/v${V}/SHA256SUMS
     sha256sum -c SHA256SUMS --ignore-missing
 
-    tar xzf rustmail-${V}-x86_64-linux-gnu.tar.gz
-    ./rustmail-${V}-x86_64-linux-gnu/bin/rustmail --version
+    tar xzf rustmail-${V}-${A}-linux-gnu.tar.gz
+    ./rustmail-${V}-${A}-linux-gnu/bin/rustmail --version
     ```
 
 === "从源码构建"
@@ -95,11 +96,13 @@ hide:
 | 让 Thunderbird / Outlook / 手机连上 | [教程：客户端配置](tutorials/client-setup.md) |
 | 把自己的域名接进来（BYOD） | [教程：自带域名](tutorials/byod.md) |
 | 用 REST API 建用户、加别名、导过滤器、查队列 | [教程：API 自动化](tutorials/api-automation.md) |
-| 从 v0.1.1 升到 v0.1.2（含回滚） | [教程：升级与回滚](tutorials/upgrade.md) |
+| 从 v0.1.2 升到 v0.2.0（含回滚） | [教程：升级与回滚](tutorials/upgrade.md) |
 | 逐项查配置字段与默认值 | [配置参考](deployment/configuration.md) |
 | 理解内部设计（存储 / 队列 / 内存 / 安全） | [架构总览](architecture/index.md) |
 | 核对协议合规性与 RFC 条文 | [协议合规总览](protocols/index.md) |
 | 看性能数据、安全审计、验收标准 | [运维与质量](operations/index.md) |
+| 和别的邮件服务器比一比、判断要不要选它 | [和其他邮件服务器对比](getting-started/comparison.md) |
+| 看接下来做什么、明确不做什么 | [路线图](https://github.com/awin-g/rustmail/blob/main/ROADMAP.md) |
 | 写脚本接管理 API | [API 总览](api/index.md) |
 
 

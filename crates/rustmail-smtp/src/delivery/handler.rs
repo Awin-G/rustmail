@@ -21,7 +21,7 @@ use super::filters::FilterInput;
 use super::notify::{HeaderProbe, Stage, TxFacts};
 use super::{
     AuthError, DeliveryService, LookupError, MAX_AUTH_ATTEMPTS, UserRecord, authenticate,
-    canonical_address, is_local_domain, map_store_error, received, spool,
+    canonical_address, from_check, is_local_domain, map_store_error, received, spool,
 };
 
 impl DeliveryService {
@@ -33,26 +33,153 @@ impl DeliveryService {
         ctx: &SessionContext,
         mut tx: Transaction,
     ) -> Result<String, SmtpError> {
+        // 安全审计 M-8：本事务已计入 spool 预算的字节数（失败删除时归还）。
+        let spool_charged = tx.spool_charged;
         let Some(spool) = tx.spool.take() else {
             return Err(SmtpError::Internal);
         };
+        let spool_path = spool.path().to_path_buf();
+        // `finish()` 会把写缓冲全部 flush 到磁盘；成功时这些字节从 `pending` 移出。
+        let buffered_before_finish = spool.buffered_len() as u64;
         let file = match spool.finish().await {
             Ok(file) => file,
             Err(err) => {
                 tracing::error!(id = %tx.id, error = %err, "spool 落盘失败");
+                // 安全审计 M-8：finish 失败时临时文件可能残留；尽力删除并归还预算。
+                let _ = tokio::fs::remove_file(&spool_path).await;
+                self.spool_budget()
+                    .release_deleted(spool_charged, buffered_before_finish);
                 let error = SmtpError::Internal;
                 self.notify_rejection(ctx, Stage::Data, &error, tx.facts());
                 return Err(error);
             }
         };
+        self.spool_budget().on_flushed(buffered_before_finish);
         let path = file.path.clone();
         let size = file.size;
-        let outcome = self.authenticate_and_deliver(ctx, &tx, &path, size).await;
+        // 安全审计 M-9：认证提交会话先校验 RFC 5322 `From` 头归属，再做认证/投递/入队。
+        // 放在 `authenticate_and_deliver`（含 `[mailauth]` 分支）之前，独立于 mailauth 开关；
+        // 失败时由下方统一删 spool 文件，不会留下半截临时文件。
+        let outcome = match self.verify_submission_from(ctx, &tx, &path).await {
+            Ok(()) => self.authenticate_and_deliver(ctx, &tx, &path, size).await,
+            Err(error) => Err(error),
+        };
         if outcome.is_err() {
             // 失败时不能留下半截临时文件；本地已投递的部分按 at-least-once 语义重复。
             let _ = tokio::fs::remove_file(&path).await;
+            // 安全审计 M-8：临时文件已删，归还该事务占用的 spool 预算。
+            self.spool_budget().release_deleted(spool_charged, 0);
         }
         outcome
+    }
+
+    /// 认证提交会话的 `From` 头归属校验（安全审计 M-9）。
+    ///
+    /// # 规则
+    ///
+    /// 只对已认证会话生效（`ctx.authenticated.is_some()`）；未认证入站直接返回、不读文件，
+    /// 行为完全不变。在 [`Self::authenticate_and_deliver`] 与任何投递/入队之前执行，
+    /// 因此独立于 `[mailauth]` 开关；校验失败由 [`Self::finish`] 统一删除 spool 文件。
+    ///
+    /// - `From` 域是平台域（`config.domains`、账号自己的 BYOD active 域、或
+    ///   `DomainLookup` 能查到的任意 BYOD 域）时，地址必须属于认证账号：
+    ///   [`UserRecord::allows_sender`] 放行的地址，或在 `config.domains` 内且
+    ///   `UserLookup::lookup(local_part)` 解析回同一主账号（别名 / 附加登录名 /
+    ///   catch-all / 多域主地址）；否则 `550 5.7.1`（[`SmtpError::FromNotPermitted`]）。
+    /// - 外部域（非任何平台域）不拦截，照常投递/入队。
+    /// - `From` 缺失、重复、多地址、group 语法或解析失败：`550 5.6.0`
+    ///   （[`SmtpError::FromHeaderInvalid`]）。
+    async fn verify_submission_from(
+        &self,
+        ctx: &SessionContext,
+        tx: &Transaction,
+        path: &Path,
+    ) -> Result<(), SmtpError> {
+        let Some(identity) = ctx.authenticated.as_ref() else {
+            return Ok(());
+        };
+        let authcid = identity.authcid.as_str();
+        // 只读 spool 头部前缀（≤ 512KiB + 4），50MiB 邮件也不整封入内存。
+        let prefix = {
+            let path = path.to_path_buf();
+            tokio::task::spawn_blocking(move || from_check::read_header_prefix(&path))
+                .await
+                .map_err(|_| SmtpError::Internal)?
+                .map_err(|err| {
+                    tracing::error!(id = %tx.id, error = %err, "读取 spool 文件头部失败");
+                    SmtpError::Internal
+                })?
+        };
+        let from = match from_check::parse_from(&prefix) {
+            Ok(from) => from,
+            Err(error) => {
+                tracing::warn!(
+                    event = "submission_from_invalid",
+                    authcid = %authcid,
+                    reason = error.reason(),
+                    peer = %peer_field(ctx.peer),
+                    id = %tx.id,
+                    "提交端口 From 头缺失、重复或格式非法，拒绝（550 5.6.0）"
+                );
+                return Err(SmtpError::FromHeaderInvalid);
+            }
+        };
+
+        let from_domain = from.domain().unwrap_or_default().to_ascii_lowercase();
+        let account = lookup_user(self, account_key(authcid)).await?;
+        let is_server_domain = self
+            .config
+            .domains
+            .iter()
+            .any(|domain| domain.eq_ignore_ascii_case(&from_domain));
+        let is_account_byod_domain = account.as_ref().is_some_and(|record| {
+            record.byod_senders.iter().any(|sender| {
+                sender
+                    .rsplit_once('@')
+                    .is_some_and(|(_, domain)| domain.eq_ignore_ascii_case(&from_domain))
+            })
+        });
+        // 平台域：本地投递域、账号自己的 BYOD active 域、或 domain_lookup 能查到的任意
+        // 自有域（含其它账号 / 未生效域）——后两者防止同平台自有域被别的账号冒用。
+        let is_platform_domain = is_server_domain
+            || is_account_byod_domain
+            || is_byod_platform_domain(self, &from_domain).await?;
+        if !is_platform_domain {
+            // 外部域：本项不拦截（历史行为不变）。
+            return Ok(());
+        }
+
+        let allowed = if let Some(record) = account.as_ref() {
+            if record.allows_sender(&from, &self.config.domains) {
+                true
+            } else if is_server_domain {
+                // 本地域的别名 / 附加登录名 / catch-all / 主地址（多域同一账号）：
+                // UserLookup 把 local-part 解析回同一主账号即放行。BYOD 域不走这条
+                // （同域其它 local-part 必须拒绝，其它账号的自有域也不能借别名放行）。
+                let primary = record.user.clone();
+                lookup_user(self, from.local().to_ascii_lowercase())
+                    .await?
+                    .is_some_and(|resolved| resolved.user.eq_ignore_ascii_case(&primary))
+            } else {
+                false
+            }
+        } else {
+            // 认证已成功但账号记录查不到：平台域内一律不放行（fail-closed）。
+            false
+        };
+        if allowed {
+            return Ok(());
+        }
+
+        tracing::warn!(
+            event = "submission_from_denied",
+            authcid = %authcid,
+            from = %canonical_address(&from),
+            peer = %peer_field(ctx.peer),
+            id = %tx.id,
+            "提交端口拒绝非本账号 From 头（550 5.7.1）"
+        );
+        Err(SmtpError::FromNotPermitted)
     }
 
     /// end-of-data 认证（DKIM/DMARC + A-R/Received-SPF 前插）与出站签名，然后投递/入队。
@@ -239,6 +366,21 @@ impl DeliveryService {
 
         let mut queued_id = String::new();
         if !external.is_empty() {
+            // 安全审计 M-8：入队前复核 spool 磁盘预算（`try_charge(0)` 在临界时重扫目录，
+            // 队列被 worker 消费后可自动恢复）。超限回 `452 4.3.1`，`finish` 会删临时文件
+            // 并归还本事务已记的字节。
+            if !self.spool_budget().try_charge(0) {
+                self.metrics
+                    .rejected_spool_full
+                    .fetch_add(1, Ordering::Relaxed);
+                tracing::warn!(
+                    id = %tx.id,
+                    limit = self.spool_budget().limit_bytes(),
+                    used = self.spool_budget().used_bytes(),
+                    "入队前 spool 磁盘占用达到上限，拒绝（452 4.3.1）"
+                );
+                return Err(SmtpError::SpoolFull);
+            }
             let spool_dir = self.config.spool_dir.clone();
             let meta = spool::QueueMeta {
                 id: tx.id.clone(),
@@ -247,14 +389,34 @@ impl DeliveryService {
                 size,
                 created_at: internaldate,
             };
+            // meta.json 也要写进 spool：入队前同样记账（直接落盘，不经过写缓冲）。
+            let meta_bytes = meta.encoded_len();
+            if !self.spool_budget().try_charge_direct(meta_bytes) {
+                self.metrics
+                    .rejected_spool_full
+                    .fetch_add(1, Ordering::Relaxed);
+                tracing::warn!(
+                    id = %tx.id,
+                    limit = self.spool_budget().limit_bytes(),
+                    used = self.spool_budget().used_bytes(),
+                    "入队前 spool 磁盘占用达到上限（meta），拒绝（452 4.3.1）"
+                );
+                return Err(SmtpError::SpoolFull);
+            }
             let file = spool::SpoolFile {
                 path: path.to_path_buf(),
                 size,
             };
             let queued =
-                tokio::task::spawn_blocking(move || spool::enqueue(&spool_dir, &file, &meta))
+                match tokio::task::spawn_blocking(move || spool::enqueue(&spool_dir, &file, &meta))
                     .await
-                    .map_err(|_| SmtpError::Internal)?;
+                {
+                    Ok(result) => result,
+                    Err(_) => {
+                        self.spool_budget().release_deleted(meta_bytes, 0);
+                        return Err(SmtpError::Internal);
+                    }
+                };
             match queued {
                 Ok(_) => {
                     self.metrics
@@ -263,13 +425,17 @@ impl DeliveryService {
                     queued_id = tx.id.clone();
                 }
                 Err(err) => {
+                    self.spool_budget().release_deleted(meta_bytes, 0);
                     tracing::error!(id = %tx.id, error = %err, "出站队列入队失败");
                     return Err(SmtpError::Internal);
                 }
             }
         } else {
             // 纯本地投递：临时文件已无用，删掉（不影响已 fsync 的 Maildir 文件）。
-            let _ = tokio::fs::remove_file(path).await;
+            if tokio::fs::remove_file(path).await.is_ok() {
+                // 安全审计 M-8：临时文件删除后归还该事务的 spool 预算。
+                self.spool_budget().release_deleted(tx.spool_charged, 0);
+            }
         }
 
         self.metrics.messages.fetch_add(1, Ordering::Relaxed);
@@ -344,11 +510,19 @@ impl Drop for DeliveryHandler {
         let Some(tx) = self.transaction.take() else {
             return;
         };
+        let charged = tx.spool_charged;
         let Some(spool) = tx.spool else {
             return;
         };
         let path = spool.path().to_path_buf();
+        let buffered = spool.buffered_len() as u64;
         drop(spool);
+        // 安全审计 M-8：临时文件删除后归还 spool 预算（异步删除失败时下次扫描会校正）。
+        if charged > 0 {
+            self.service
+                .spool_budget()
+                .release_deleted(charged, buffered);
+        }
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(async move {
                 let _ = tokio::fs::remove_file(path).await;
@@ -360,6 +534,83 @@ impl Drop for DeliveryHandler {
 }
 
 impl DeliveryHandler {
+    /// 安全审计 M-3：该来源 IP 是否已因未知本地收件人探测超阈值被临时限速。
+    ///
+    /// 达阈值后窗口剩余时间内该 IP 的**所有** RCPT 一律 `450 4.7.1`，不再区分已知/
+    /// 未知（避免继续枚举并保护后端查询）；其它 IP 不受影响；窗口滚动后自动恢复。
+    fn check_rcpt_probe(&self, ctx: &SessionContext) -> Result<(), SmtpError> {
+        let Some(peer) = ctx.peer else {
+            return Ok(());
+        };
+        let ip = peer.ip();
+        let probe = self.service.probe();
+        if !probe.is_limited(ip) {
+            return Ok(());
+        }
+        self.service
+            .metrics
+            .rejected_rcpt_probe
+            .fetch_add(1, Ordering::Relaxed);
+        tracing::warn!(
+            event = "rcpt_probe",
+            peer = %ip,
+            threshold = probe.threshold(),
+            action = "limited",
+            "未知收件人探测超阈值，该 IP 的 RCPT 临时拒绝（450 4.7.1）"
+        );
+        Err(SmtpError::RcptProbeLimited)
+    }
+
+    /// 安全审计 M-3：记录一次未知本地收件人探测并输出 `event=rcpt_probe` 日志。
+    ///
+    /// 本次 RCPT 仍按原语义回 `550 5.1.1`；若本次达到阈值，则后续 RCPT 由
+    /// [`Self::check_rcpt_probe`] 临时拒绝。
+    fn note_unknown_recipient(&self, ctx: &SessionContext, mailbox: &Mailbox) {
+        let address = canonical_address(mailbox);
+        let Some(peer) = ctx.peer else {
+            tracing::warn!(
+                event = "rcpt_probe",
+                peer = "-",
+                address = %address,
+                action = "unknown",
+                "未知本地收件人（无对端地址，不计 per-IP 限额）"
+            );
+            return;
+        };
+        let ip = peer.ip();
+        let probe = self.service.probe();
+        let unknown = probe.record_unknown(ip);
+        let limited = probe.is_limited(ip);
+        tracing::warn!(
+            event = "rcpt_probe",
+            peer = %ip,
+            address = %address,
+            unknown,
+            threshold = probe.threshold(),
+            limited,
+            "RCPT 命中未知本地收件人（探测计数）"
+        );
+    }
+
+    /// 安全审计 M-8：`RCPT` 阶段预检 spool 磁盘预算（超限 `452 4.3.1`；DATA 阶段还会再查）。
+    fn check_spool_room(&self, ctx: &SessionContext) -> Result<(), SmtpError> {
+        let budget = self.service.spool_budget();
+        if budget.has_room() {
+            return Ok(());
+        }
+        self.service
+            .metrics
+            .rejected_spool_full
+            .fetch_add(1, Ordering::Relaxed);
+        tracing::warn!(
+            peer = %peer_field(ctx.peer),
+            limit = budget.limit_bytes(),
+            used = budget.used_bytes(),
+            "spool 磁盘占用达到上限，RCPT 临时拒绝（452 4.3.1）"
+        );
+        Err(SmtpError::SpoolFull)
+    }
+
     async fn route(
         &self,
         ctx: &SessionContext,
@@ -405,6 +656,8 @@ impl DeliveryHandler {
         lookup_local: String,
     ) -> Result<Target, SmtpError> {
         let Some(record) = lookup_user(&self.service, lookup_local).await? else {
+            // 安全审计 M-3：未知本地收件人计入 per-IP 探测窗口（仍回 550 5.1.1）。
+            self.note_unknown_recipient(ctx, mailbox);
             self.service
                 .metrics
                 .rejected_unknown_recipient
@@ -490,6 +743,8 @@ impl DeliveryHandler {
         let owner = record.user.to_ascii_lowercase();
         if !mailbox.local().eq_ignore_ascii_case(&owner) {
             // 自有域只开通 `<归属账号>@<域>` 一个地址；同域其它收件人不存在。
+            // 安全审计 M-3：同域其它 local-part 也是未知本地收件人，计入探测窗口。
+            self.note_unknown_recipient(ctx, mailbox);
             self.service
                 .metrics
                 .rejected_unknown_recipient
@@ -518,11 +773,19 @@ impl DeliveryHandler {
 
     /// 丢弃当前事务（RSET / DATA 中断），不留半截文件。
     async fn discard_transaction(&mut self) {
-        if let Some(tx) = self.transaction.take()
-            && let Some(spool) = tx.spool
-        {
-            self.service.metrics.aborted.fetch_add(1, Ordering::Relaxed);
-            spool.abort().await;
+        if let Some(tx) = self.transaction.take() {
+            let charged = tx.spool_charged;
+            if let Some(spool) = tx.spool {
+                self.service.metrics.aborted.fetch_add(1, Ordering::Relaxed);
+                let buffered = spool.buffered_len() as u64;
+                spool.abort().await;
+                // 安全审计 M-8：临时文件已删，归还 spool 预算。
+                if charged > 0 {
+                    self.service
+                        .spool_budget()
+                        .release_deleted(charged, buffered);
+                }
+            }
         }
     }
 }
@@ -615,6 +878,7 @@ impl SmtpHandler for DeliveryHandler {
             with: "ESMTP",
             proto: "ESMTP",
             bytes: 0,
+            spool_charged: 0,
         });
         Ok(())
     }
@@ -625,6 +889,10 @@ impl SmtpHandler for DeliveryHandler {
         path: &MailPath,
         _params: &RcptParams,
     ) -> Result<(), SmtpError> {
+        // 安全审计 M-3：该 IP 未知收件人探测超阈值 → 窗口内所有 RCPT 回 450 4.7.1。
+        self.check_rcpt_probe(ctx)?;
+        // 安全审计 M-8：spool 已达磁盘上限时提前临时拒绝（DATA 阶段仍会逐块检查）。
+        self.check_spool_room(ctx)?;
         let declared = self
             .transaction
             .as_ref()
@@ -673,11 +941,35 @@ impl SmtpHandler for DeliveryHandler {
             date: received::now_utc(),
         };
         let header = received::format_line(&info);
+        let header_len = header.len() as u64;
+        // 安全审计 M-8：先记账再落盘；`try_charge` 在临界超限时会重扫目录校正
+        // （队列项被 worker 消费后能恢复）。超限回 `452 4.3.1` 临时失败，不创建临时文件。
+        if !self.service.spool_budget().try_charge(header_len) {
+            self.service
+                .metrics
+                .rejected_spool_full
+                .fetch_add(1, Ordering::Relaxed);
+            tracing::warn!(
+                id = %id,
+                limit = self.service.spool_budget().limit_bytes(),
+                used = self.service.spool_budget().used_bytes(),
+                "spool 磁盘占用达到上限，DATA 拒绝（452 4.3.1）"
+            );
+            let facts = self.transaction.as_ref().map(Transaction::facts);
+            self.transaction = None;
+            let error = SmtpError::SpoolFull;
+            if let Some(facts) = facts {
+                self.service
+                    .notify_rejection(ctx, Stage::Data, &error, facts);
+            }
+            return Err(error);
+        }
         let tmp_dir = self.service.config.spool_dir.join("tmp");
         let mut spool = match spool::SpoolWriter::create(&tmp_dir, &id).await {
             Ok(spool) => spool,
             Err(err) => {
                 tracing::error!(error = %err, "创建 spool 临时文件失败");
+                self.service.spool_budget().cancel_charge(header_len);
                 let facts = self.transaction.as_ref().map(Transaction::facts);
                 self.transaction = None;
                 let error = SmtpError::Internal;
@@ -691,6 +983,7 @@ impl SmtpHandler for DeliveryHandler {
         if let Err(err) = spool.write_all(header.as_bytes()).await {
             tracing::error!(error = %err, "写 Received: 头失败");
             spool.abort().await;
+            self.service.spool_budget().cancel_charge(header_len);
             let facts = self.transaction.as_ref().map(Transaction::facts);
             self.transaction = None;
             let error = SmtpError::Internal;
@@ -707,23 +1000,61 @@ impl SmtpHandler for DeliveryHandler {
         tx.return_path = return_path_header(tx.reverse_path.as_ref());
         tx.with = with;
         tx.spool = Some(spool);
+        // 头部可能已随缓冲 flush 落盘；把落盘部分从 pending 移出（used 不变）。
+        let buffered_after_header = tx
+            .spool
+            .as_ref()
+            .map_or(0, |spool| spool.buffered_len() as u64);
+        self.service
+            .spool_budget()
+            .on_flushed(header_len.saturating_sub(buffered_after_header));
+        tx.spool_charged = header_len;
         Ok(())
     }
 
     async fn data_chunk(&mut self, chunk: &[u8]) -> Result<(), SmtpError> {
         let max_message_size = self.service.config.max_message_size;
+        // 安全审计 M-8：spool 预算（先记账再写盘；失败/回滚由 discard/finish 归还）。
+        let budget = Arc::clone(self.service.spool_budget());
+        let chunk_len = chunk.len() as u64;
+        if !budget.try_charge(chunk_len) {
+            self.service
+                .metrics
+                .rejected_spool_full
+                .fetch_add(1, Ordering::Relaxed);
+            let id = self
+                .transaction
+                .as_ref()
+                .map(|tx| tx.id.clone())
+                .unwrap_or_default();
+            tracing::warn!(
+                id = %id,
+                limit = budget.limit_bytes(),
+                used = budget.used_bytes(),
+                "spool 磁盘占用达到上限，DATA 中止（452 4.3.1）"
+            );
+            return Err(SmtpError::SpoolFull);
+        }
         let Some(tx) = self.transaction.as_mut() else {
+            budget.cancel_charge(chunk_len);
             return Err(SmtpError::BadSequence);
         };
         let Some(spool) = tx.spool.as_mut() else {
+            budget.cancel_charge(chunk_len);
             return Err(SmtpError::Internal);
         };
         // 防环：只缓存头块，判断被拒邮件本身是不是 DSN/通知/自动回复。
         tx.header_probe.feed(chunk);
-        spool.write_all(chunk).await.map_err(|err| {
+        let buffered_before = spool.buffered_len() as u64;
+        if let Err(err) = spool.write_all(chunk).await {
+            budget.cancel_charge(chunk_len);
             tracing::error!(id = %tx.id, error = %err, "写 spool 失败（磁盘满/IO 错误）");
-            SmtpError::Internal
-        })?;
+            return Err(SmtpError::Internal);
+        }
+        // flush 到磁盘的字节从 pending 移出（`used` 不变）；仍在缓冲的继续留待后续/重扫。
+        let buffered_after = spool.buffered_len() as u64;
+        budget.on_flushed((buffered_before + chunk_len).saturating_sub(buffered_after));
+        tx.spool_charged = tx.spool_charged.saturating_add(chunk_len);
         tx.bytes = spool.bytes();
         // 协议层已按正文限流；这里再兜住 Received/Return-Path 的额外字节。
         if tx.bytes > max_message_size.saturating_add(8 * 1024) {
@@ -905,6 +1236,8 @@ pub(super) struct Transaction {
     /// 头块探针（防环：被拒邮件本身是不是 DSN/通知/自动回复）。
     header_probe: HeaderProbe,
     spool: Option<spool::SpoolWriter>,
+    /// 已计入 spool 磁盘预算的字节（`Received:` 头 + DATA 正文）；安全审计 M-8。
+    spool_charged: u64,
     with: &'static str,
     proto: &'static str,
     bytes: u64,
@@ -967,7 +1300,7 @@ fn account_key(authcid: &str) -> String {
 
 /// 本地账号查询包装：阻塞 trait 调用放进 `spawn_blocking`。
 async fn lookup_user(
-    service: &Arc<DeliveryService>,
+    service: &DeliveryService,
     local_part: String,
 ) -> Result<Option<UserRecord>, SmtpError> {
     let users = Arc::clone(&service.users);
@@ -975,6 +1308,25 @@ async fn lookup_user(
         .await
         .map_err(|_| SmtpError::Internal)?
         .map_err(LookupError::to_smtp)
+}
+
+/// 该域是否是 `DomainLookup` 已知的自有域名（含其它账号、未生效状态；均视为平台域）。
+///
+/// 未注入 BYOD 路由时恒为 `false`，行为退回只按 `config.domains` 判定。
+async fn is_byod_platform_domain(
+    service: &DeliveryService,
+    domain: &str,
+) -> Result<bool, SmtpError> {
+    let Some(lookup) = service.domain_lookup() else {
+        return Ok(false);
+    };
+    let lookup = Arc::clone(lookup);
+    let key = domain.trim().trim_end_matches('.').to_ascii_lowercase();
+    let record = tokio::task::spawn_blocking(move || lookup.lookup(&key))
+        .await
+        .map_err(|_| SmtpError::Internal)?
+        .map_err(LookupError::to_smtp)?;
+    Ok(record.is_some())
 }
 
 /// RFC 3848 §1 的 `WITH` 子句判定（SMTPUTF8 → TLS → AUTH 三维查表）。

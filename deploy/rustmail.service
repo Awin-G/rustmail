@@ -1,6 +1,6 @@
 [Unit]
 Description=rustmail — Rust 邮件服务器（SMTP/IMAP/POP3 + 管理 API）
-Documentation=file:///opt/rustmail/docs/architecture/overview.md
+Documentation=https://awin-g.github.io/rustmail/
 After=network-online.target
 Wants=network-online.target
 
@@ -22,6 +22,7 @@ RestartSec=3
 TimeoutStopSec=30
 
 # ---- 安全硬化（docs/architecture/security.md §1）----
+# 文件系统/设备：/tmp 与 /dev 私有；根文件系统只读，仅运行必需目录可写。
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectSystem=strict
@@ -29,23 +30,55 @@ ProtectHome=yes
 ReadWritePaths=/var/mail /var/spool/rustmail /var/lib/rustmail /etc/rustmail
 # 日志目录由 systemd 创建（不存在时 ReadWritePaths 会导致 226/NAMESPACE）
 LogsDirectory=rustmail
+# 内核接口：/proc/sys、/sys 等只读；禁止加载模块；cgroup 只读；禁止写系统时钟/主机名；
+# 内核日志环（/dev/kmsg、/proc/kmsg）不可读写并去掉 CAP_SYSLOG——服务只写 journal，不读内核日志。
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
 ProtectClock=yes
 ProtectHostname=yes
+ProtectKernelLogs=yes
+# 调度与 IPC：拒绝 SCHED_FIFO/RR/DEADLINE 实时策略（tokio 只用普通调度）；
+# 服务停止时清理该用户的 SysV/POSIX IPC 对象（rustmail 是专用用户，不与其它单元共享）。
+# 服务不使用 SysV sem/shm/msg；SQLite 用 fcntl 文件锁 + WAL，tokio 用 futex/epoll，均不依赖 SysV IPC。
+RestrictRealtime=yes
+RemoveIPC=yes
+# /proc 可见性：invisible 隐藏其它用户的进程，本服务自己的 /proc/self 仍可读；
+# ProcSubset=pid 只保留进程相关条目（/proc/<pid>、/proc/self、/proc/thread-self、/proc/self/status 等），
+# /proc/meminfo、/proc/cpuinfo、/proc/sys 等非进程条目隐藏。
+# 核对：应用只用过 /proc/self/status 的 VmRSS（crates/rustmail-admin/src/stats.rs）；内存上限走应用软/硬限制 + cgroup，
+# 不依赖 /proc/meminfo。aws-lc 在 x86_64 用 cpuid、aarch64 用 getauxval（/proc/self/auxv 仅旧 libc 的进程条目回退），不受影响。
+ProtectProc=invisible
+ProcSubset=pid
+# 刻意不启用 PrivateUsers=yes：服务在宿主机网络命名空间绑定 25/587/465/993/995 等特权端口，
+# 低端口绑定检查的是“网络命名空间所属 user namespace”的 CAP_NET_BIND_SERVICE。开启 PrivateUsers 后进程进入子 user namespace，
+# 即使 AmbientCapabilities 让 CapEff 里仍有 CAP_NET_BIND_SERVICE，也拿不到初始 user namespace 的能力，bind(<1024) 会 EACCES。
+# 本机 systemd 262 实测：User=nobody + PrivateUsers=yes + AmbientCapabilities=CAP_NET_BIND_SERVICE + CapabilityBoundingSet=CAP_NET_BIND_SERVICE 时
+# CapEff=0x400（bit10=CAP_NET_BIND_SERVICE）仍 bind 127.0.0.1:1023 失败；去掉 PrivateUsers 后同一配置绑定成功。
+# 要配合低端口只能同时 PrivateNetwork=yes 并自建端口转发（会改变入站模型），或调低 ip_unprivileged_port_start（削弱系统基线），故不采用。
+# 残余风险：服务与其它用户共享 user namespace（systemd-analyze security 的 PrivateUsers 项 0.2）；若未来改成高端口或加端口转发可再评估。
+# 网络/身份/系统调用：只允许 IPv4/IPv6/本机 UNIX socket（DNS 的 UDP/TCP 与出站 SMTP 都在 AF_INET/AF_INET6）；
+# 禁止创建任何 namespace、禁止写 SUID/SGID、禁止改 personality、禁止 W+X 映射。
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 RestrictNamespaces=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
+# seccomp 白名单只放行 @system-service；额外拒绝 @privileged（chown/setuid/capset/setgroups/...）与
+# @resources（setrlimit/sched_setaffinity/sched_setscheduler/nice/ioprio_set/...）。
+# 服务不 chown、不切身份、不 spawn 子进程、不用 setrlimit（内存上限由应用层软/硬限制 + MemoryMax 实现）。
+# 本机用同等配置临时单元实测：线程、低端口绑定+回环、UDP/DNS、SQLite WAL+flock、/tmp 写入均通过；AF_PACKET/AF_NETLINK 被拒。
 SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+# systemd.exec(5) 推荐的基础模板：被 seccomp 拦下的调用返回 EPERM 而非 SIGSYS 立即杀进程，
+# 避免库的探测性调用意外崩服务；真正的危险调用仍然失败。若希望 fail-closed 可删除本行。
+SystemCallErrorNumber=EPERM
 SystemCallArchitectures=native
 UMask=0077
 LimitNOFILE=65536
 
 # ---- 资源上限（内存红线兜底）----
-# 150MB 是 D3 硬上限；这里给 200MB 的 cgroup 上限作为最后防线（OOM 前先由应用层软限制降载）
+# 这里给 200MB 的 cgroup 上限作为最后防线（OOM 前先由应用层软限制降载）
 MemoryMax=200M
 TasksMax=4096
 

@@ -94,6 +94,20 @@ pub enum SmtpError {
     /// （`docs/architecture/byod.md` §3.3：`pending_*` / `rejected` 一律不收信）。
     #[error("自有域名尚未生效（{0}）")]
     DomainNotActive(&'static str),
+    /// 未知本地收件人探测次数超限（安全审计 M-3）：窗口内该 IP 的 RCPT 临时拒绝
+    /// `450 4.7.1`，让枚举变慢；窗口滚动后自动恢复。
+    #[error("未知收件人探测次数超限，请稍后重试")]
+    RcptProbeLimited,
+    /// spool 磁盘占用达到 `limits.max_spool_mib` 上限（安全审计 M-8）：`452 4.3.1`
+    /// 临时失败，让对端稍后重试。
+    #[error("spool 磁盘占用达到上限")]
+    SpoolFull,
+    /// 认证提交的 `From` 头地址不属于该账号（安全审计 M-9）：`550 5.7.1`。
+    #[error("From 头地址不属于当前账号")]
+    FromNotPermitted,
+    /// 认证提交的 `From` 头缺失、重复或格式非法（安全审计 M-9）：`550 5.6.0`。
+    #[error("From 头缺失、重复或格式非法")]
+    FromHeaderInvalid,
 
     // ---- 邮件认证政策（mail-security.md §0.3 / §9.2） ----
     #[error("SPF MAIL FROM 校验失败")]
@@ -108,6 +122,10 @@ pub enum SmtpError {
     TooManyErrors,
     #[error("服务暂时不可用")]
     ServiceUnavailable,
+    /// 单来源 IP 同时连接数达到 `limits.max_connections_per_ip`（安全审计 M-2）：
+    /// `421 4.7.0` 后干净关闭。
+    #[error("该来源 IP 连接数超限")]
+    TooManyConnections,
     #[error("服务正在关闭")]
     ShuttingDown,
     #[error("内部处理错误")]
@@ -286,11 +304,36 @@ impl SmtpError {
                 Some(E::POLICY_REJECTION),
                 format!("Domain not active ({status})"),
             ),
+            Self::RcptProbeLimited => Reply::single(
+                450,
+                Some(E::TEMP_POLICY),
+                "Too many unknown recipients, please try again later",
+            ),
+            Self::SpoolFull => Reply::single(
+                452,
+                Some(E::MAIL_SYSTEM_FULL),
+                "Mail system full: spool storage limit reached",
+            ),
+            Self::FromNotPermitted => Reply::single(
+                550,
+                Some(E::POLICY_REJECTION),
+                "From header address not permitted for this account",
+            ),
+            Self::FromHeaderInvalid => Reply::single(
+                550,
+                Some(E::CONTENT_REJECTED),
+                "Missing or invalid From header",
+            ),
             Self::TooManyErrors => Reply::single(421, Some(E::TOO_MANY_ERRORS), "Too many errors"),
             Self::ServiceUnavailable => Reply::single(
                 421,
                 Some(E::SERVICE_UNAVAILABLE),
                 "Service temporarily unavailable",
+            ),
+            Self::TooManyConnections => Reply::single(
+                421,
+                Some(E::CONNECTION_LIMIT),
+                "Too many connections from this IP",
             ),
             Self::ShuttingDown => {
                 Reply::single(421, Some(E::SERVICE_SHUTDOWN), "Service shutting down")

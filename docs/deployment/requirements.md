@@ -6,8 +6,8 @@
 
 | 项目 | 要求 | 说明 |
 |---|---|---|
-| CPU 架构 | `x86_64`（amd64） | 生产构建脚本目标为 `x86_64-linux-gnu.2.31`；其它架构未验证 |
-| glibc | ≥ 2.31 | 生产构建按 2.31 交叉链接，Ubuntu 20.04 及以上满足 |
+| CPU 架构 | `x86_64`（amd64）或 `aarch64`（arm64） | 官方发布包同时提供两种架构：`rustmail-<版本>-x86_64-linux-gnu.tar.gz` 与 `rustmail-<版本>-aarch64-linux-gnu.tar.gz`；其它架构未验证，需自行编译后用 `--binary` 安装 |
+| glibc | ≥ 2.31 | 生产构建按 `x86_64-linux-gnu.2.31` / `aarch64-linux-gnu.2.31` 交叉链接（实测最高只要求 `GLIBC_2.30`）；Ubuntu 20.04、Debian 11 及以上满足；Ubuntu 22.04 arm64（glibc 2.35）可直接运行 aarch64 包 |
 | init | systemd | 单元使用 `AmbientCapabilities`、`ProtectSystem=strict`、`LogsDirectory` 等指令；Ubuntu 20.04 自带 systemd 245 |
 | 内核 | Linux（支持 `AF_INET`/`AF_INET6`/`AF_UNIX` 与 `@system-service` 系统调用集） | 单元用 `SystemCallFilter=@system-service` 收窄调用面 |
 | 文件系统 | ext4 / XFS / btrfs 等支持 `fsync`、rename 与目录项持久化的本地盘 | 投递路径"先落盘再应答"，依赖真实 fsync |
@@ -43,6 +43,8 @@
 ## 3. 构建机依赖
 
 生产二进制推荐在构建机上交叉编译，不要在服务器上编译（服务器通常没有工具链，且系统 glibc 版本与构建机不一致）。
+`x86_64` 与 `aarch64` 都在同一台 x86_64 构建机上用 zig 交叉编译，不需要 arm 构建机；
+交叉编译 aarch64 只比 x86_64 多一个 `rustup target add aarch64-unknown-linux-gnu`。
 
 | 依赖 | 用途 | Ubuntu/Debian | Arch |
 |---|---|---|---|
@@ -50,8 +52,10 @@
 | C 编译器 | 编译 `rusqlite`（bundled SQLite）、`mimalloc`、`aws-lc-sys` | `build-essential` | `base-devel` |
 | `cmake` | `aws-lc-sys` 默认走 CMake 构建 | `cmake` | `cmake` |
 | `pkg-config` | 部分 C 依赖的探测 | `pkg-config` | `pkgconf` |
-| `zig` | `deploy/build-for-prod.sh` 的交叉链接器 | 需单独获取（官方压缩包或发行版仓库） | `pacman -S zig` |
-| `objdump` | 校验产物要求的 GLIBC 符号上限 | `binutils` | `binutils` |
+| `zig` | `deploy/build-for-prod.sh` 的交叉 C 编译器/链接器（两架构均用） | 需单独获取（官方压缩包或发行版仓库） | `pacman -S zig` |
+| `readelf` | 校验产物 ELF 架构与最高 GLIBC 符号版本（`binutils` 提供；直接解析 ELF，不依赖宿主架构） | `binutils` | `binutils` |
+| `aarch64` 标准库 | 仅交叉构建 arm64 时需要：`rustup target add aarch64-unknown-linux-gnu` | rustup | rustup |
+| `qemu-aarch64`（可选） | 在 x86_64 开发机上试跑 aarch64 产物（需 aarch64 glibc sysroot，如 Arch 的 `aarch64-linux-gnu-glibc`） | `qemu-user` + 交叉 glibc | `pacman -S qemu-user aarch64-linux-gnu-glibc` |
 | Node.js | 仅构建前端时需要，Vite 8 要求 `^20.19.0 \|\| >=22.12.0` | NodeSource 或 nvm | `pacman -S nodejs npm` |
 
 一键安装（Ubuntu 20.04/22.04）：
@@ -78,7 +82,7 @@ rustup default stable   # 版本需 ≥ Cargo.toml 的 rust-version
 | 项 | 估算 | 依据 |
 |---|---|---|
 | 操作系统 + nginx | 约 1 GiB | Ubuntu 最小安装 + nginx |
-| rustmail 二进制 | 约 20 MiB | 生产构建实测 `19 MiB`（`target/prod-glibc231/release/rustmail`） |
+| rustmail 二进制 | 约 20 MiB | 生产构建实测：x86_64 `19 MiB`（`target/prod-glibc231/release/rustmail`）、aarch64 `16 MiB`（`target/prod-glibc231-aarch64/release/rustmail`） |
 | 配置、证书、DKIM 私钥 | < 1 MiB | 文本文件 |
 | journald 日志 | 建议上限 50 MiB | 由 `/etc/systemd/journald.conf` 的 `SystemMaxUse` 控制 |
 
@@ -129,13 +133,15 @@ rustup default stable   # 版本需 ≥ Cargo.toml 的 rust-version
 # 构建机
 rustc --version            # 需 ≥ Cargo.toml 的 rust-version（1.100）
 zig version                # 生产构建必需
-objdump --version | head -1
+readelf --version | head -1   # 生产构建必需（GLIBC 符号与 ELF 架构校验）
+rustc --print target-libdir --target aarch64-unknown-linux-gnu   # 仅交叉构建 arm64 时需要；目录内应有 libstd-*.rlib
 node --version             # 仅前端构建需要
 cmake --version | head -1
 
 # 服务器
 systemctl --version | head -1
 ldd --version | head -1    # glibc ≥ 2.31
+file /opt/rustmail/bin/rustmail   # 确认与目标机架构一致：x86-64 / ARM aarch64
 timedatectl status | grep -i synchronized
 ```
 

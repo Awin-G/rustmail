@@ -61,6 +61,12 @@ impl SpoolWriter {
         self.bytes
     }
 
+    /// 当前仍在内存写缓冲、尚未 `write()` 到文件的字节数（spool 预算记账用，
+    /// 安全审计 M-8：重扫目录看不到这部分，必须在 `pending` 中单独保留）。
+    pub fn buffered_len(&self) -> usize {
+        self.buffer.len()
+    }
+
     /// 追加数据；缓冲到 [`WRITE_BUFFER`] 才真正写盘。
     pub async fn write_all(&mut self, data: &[u8]) -> io::Result<()> {
         self.bytes = self.bytes.saturating_add(data.len() as u64);
@@ -126,6 +132,19 @@ impl QueueMeta {
             "created_at": self.created_at,
             "size": self.size,
         })
+    }
+
+    /// 写入 `queue/<id>.meta.json` 的精确字节数（含尾部换行）。
+    ///
+    /// spool 磁盘预算（安全审计 M-8）在入队前连同正文一起记账；失败时按同值归还。
+    pub fn encoded_len(&self) -> u64 {
+        match serde_json::to_vec_pretty(&self.to_json()) {
+            Ok(mut bytes) => {
+                bytes.push(b'\n');
+                bytes.len() as u64
+            }
+            Err(_) => 1024,
+        }
     }
 }
 

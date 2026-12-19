@@ -1,3 +1,5 @@
+**中文** | [English](README.en.md)
+
 <p align="center">
   <img src="docs/assets/logo.svg" alt="rustmail" width="112" height="112">
 </p>
@@ -12,8 +14,8 @@
 <p align="center">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
   <img alt="Rust 1.100+" src="https://img.shields.io/badge/rust-1.100%2B-orange.svg">
-  <img alt="Tests" src="https://img.shields.io/badge/tests-1%2C963%20passing-brightgreen.svg">
-  <img alt="Platform" src="https://img.shields.io/badge/platform-linux%20x86__64-lightgrey.svg">
+  <img alt="Tests" src="https://img.shields.io/badge/tests-2%2C030%20passing-brightgreen.svg">
+  <img alt="Platform" src="https://img.shields.io/badge/platform-linux%20x86__64%20%7C%20aarch64-lightgrey.svg">
 </p>
 
 ---
@@ -22,7 +24,9 @@
 Prometheus 指标和 REST 管理 API**，前端构建产物直接嵌进二进制里——部署时不需要 Node、
 不需要数据库服务、不需要反向代理参与邮件端口。
 
-适合 1–10 个账号的自建邮件域：一台 1C1G 的 VPS 就够，空载内存 30 MB 左右。
+适合 1–10 个账号的自建邮件域：一台 1C1G 的 VPS 就够，空载内存约 27 MiB。
+和别的邮件服务器怎么选、什么时候**别**选 rustmail，见[对比页](docs/getting-started/comparison.md)；
+已知未修复项与后续计划见[安全审计报告](docs/operations/security-audit.md)与[路线图](ROADMAP.md)。
 
 ## 为什么是它
 
@@ -96,6 +100,9 @@ flowchart LR
 # 0) 一键安装（Ubuntu/Debian，推荐）：curl -fsSL ... | sudo bash
 curl -fsSL https://raw.githubusercontent.com/awin-g/rustmail/main/deploy/install.sh | sudo bash
 
+# 0b) 或者用 Docker（Docker Engine 24+ / Compose v2；首次 init 生成配置与管理员，见下文「Docker 部署」）
+RUSTMAIL_DOMAIN=example.com docker compose run --rm rustmail init && docker compose up -d --wait
+
 # 1) 构建（不装 Node 也能编译；此时面板内嵌占位页，详见「构建与测试」）
 cargo build --release -p rustmail
 
@@ -112,6 +119,20 @@ sudo systemctl enable --now rustmail && ss -ltnp | grep rustmail
 面板默认只监听 `127.0.0.1:8443`，由 nginx 反代到 `https://<your-domain>/`。
 完整步骤（证书、DNS、防火墙、fail2ban）从 [部署总览](docs/deployment/index.md) 开始。
 
+### Docker 部署（可选，官方镜像）
+
+```bash
+cp docker/env.example .env              # 至少设置 RUSTMAIL_DOMAIN=example.com
+docker compose run --rm rustmail init   # 首次初始化：打印一次管理员密码 + DNS 清单
+docker compose up -d --wait
+```
+
+官方镜像 `ghcr.io/awin-g/rustmail`（`linux/amd64` + `linux/arm64`；版本 tag 与 `latest`）。
+compose 发布邮件端口 25/465/587/993/995 与面板 443（内置 nginx 反代到容器内回环 8443，管理 API 不直接暴露），
+配置/证书/DKIM/数据/队列/Maildir 持久化在命名卷。默认自签证书仅测试；生产用 `RUSTMAIL_TLS=existing`
+把可信证书放 `docker/certs/`。完整说明（环境变量、备份恢复、TLS、升级、限制）见
+[`docs/deployment/docker.md`](docs/deployment/docker.md)。
+
 ### 界面
 
 | 管理员概览 | 我的邮箱（账号自助） |
@@ -122,12 +143,14 @@ sudo systemctl enable --now rustmail && ss -ltnp | grep rustmail
 
 | 目录 | 内容 |
 |---|---|
-| [`docs/getting-started/`](docs/getting-started/index.md) | 概念、5 分钟试跑、邮件客户端配置 |
-| [`docs/deployment/`](docs/deployment/index.md) | 系统要求、构建、安装、**逐项配置参考**、TLS、nginx、DNS、防火墙、备份恢复、升级回滚、故障排查 |
+| [`docs/getting-started/`](docs/getting-started/index.md) | 概念、5 分钟试跑、邮件客户端配置、[和其他邮件服务器对比](docs/getting-started/comparison.md) |
+| [`docs/deployment/`](docs/deployment/index.md) | 系统要求、构建、安装、**逐项配置参考**、TLS、nginx、DNS、防火墙、[Docker](docs/deployment/docker.md)、[备份与恢复](docs/deployment/backup-restore.md)（含 `deploy/backup.sh` 与 systemd timer）、升级回滚、故障排查 |
 | [`docs/api/`](docs/api/index.md) | 管理 API：认证与 CSRF、错误码、全部端点、数据模型、客户端连接参数 |
 | [`docs/architecture/`](docs/architecture/index.md) | 进程模型、存储、队列、内存预算、安全设计、MTA-STS、ADR |
 | [`docs/protocols/`](docs/protocols/index.md) | SMTP/IMAP/POP3 的 MUST 清单、验收测试点、与 RFC 条文的对应关系 |
-| [`docs/operations/`](docs/operations/index.md) | 监控指标、基准数据、安全审计、验收标准 |
+| [`docs/operations/`](docs/operations/index.md) | [监控与告警](docs/operations/observability.md)（告警规则与仪表盘见 [deploy/monitoring/](deploy/monitoring/README.md)）、基准数据、[安全审计（当前状态）](docs/operations/security-audit.md)、验收标准 |
+| [`ROADMAP.md`](ROADMAP.md) | 0.2.0 / 0.3.0 / 0.4.0 / 1.0 的方向、状态，以及明确不做的事 |
+| [`README.en.md`](README.en.md) | English README（英文文档站与界面在 0.3.0 计划中） |
 
 文档站（MkDocs Material）可在本地预览：`make docs-install && make docs-serve`。
 
@@ -136,7 +159,7 @@ sudo systemctl enable --now rustmail && ss -ltnp | grep rustmail
 ```bash
 cargo fmt --all --check                                # 格式
 cargo clippy --workspace --all-targets -- -D warnings   # 静态检查（零警告门槛）
-cargo test --workspace                                 # 1,963 个测试（含 doctest）
+cargo test --workspace                                 # 2,030 个测试（含 doctest）
 cargo doc --workspace --no-deps                        # API 文档（rustdoc 警告视为错误）
 ```
 
@@ -153,7 +176,8 @@ cd web && npm run size              # 体积预算检查（gzip 后 < 300 KiB）
 
 - **Toolchain**：`edition 2024`、`rust-version = 1.100`。
 - **生产构建**：`./deploy/build-for-prod.sh` —— 用 `zig cc` 以 `x86_64-linux-gnu.2.31` 为目标编译，
-  产物在 `target/prod-glibc231/release/rustmail`，脚本会用 `objdump -T` 校验 GLIBC 符号上限。
+  产物在 `target/prod-glibc231/release/rustmail`；`--arch aarch64` 可交叉编译 arm64
+  （`target/prod-glibc231-aarch64/release/rustmail`），脚本会校验 GLIBC 符号上限。
 - **基准与崩溃注入**：`benches/run_all.sh`、`benches/crash_test.sh`、`benches/idle-rss.sh`。
 
 ## 设计红线
@@ -173,7 +197,10 @@ cd web && npm run size              # 体积预算检查（gzip 后 < 300 KiB）
 
 - 贡献流程、提交规范、测试门槛见 [CONTRIBUTING.md](CONTRIBUTING.md)，行为准则见
   [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)，提问与支持范围见 [SUPPORT.md](SUPPORT.md)。
-- 漏洞报告方式与支持版本见 [SECURITY.md](SECURITY.md)（**不要**通过公开 issue 报告安全问题）。
+- 漏洞报告方式与支持版本见 [SECURITY.md](SECURITY.md)：首选 **GitHub Security Advisories（私密漏洞报告）**，
+  **不要**通过公开 issue 报告安全问题。
+- 当前已知问题、仍未修复项与 0.2.0 计划见[安全审计报告](docs/operations/security-audit.md)；
+  版本方向与明确不做的事见 [ROADMAP.md](ROADMAP.md)。
 - 发布流程（版本号、标签、产物校验）见 [RELEASING.md](RELEASING.md)。
 
 ## License

@@ -32,16 +32,21 @@
 
 mod authenticate;
 mod filters;
+mod from_check;
 mod handler;
 mod notify;
+mod probe;
 mod received;
 mod spool;
+mod spool_budget;
 
 pub use rustmail_filters::FiltersConfig;
 pub use rustmail_filters::store::RuleCache;
 
 pub use handler::DeliveryHandler;
 pub use notify::{NotifyConfig, NotifyMetricsSnapshot};
+pub use probe::RcptProbeTracker;
+pub use spool_budget::SpoolBudget;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -247,6 +252,16 @@ pub struct DeliveryConfig {
     pub max_message_size: u64,
     /// 25 端口认证后是否允许向外部域中继（对应 `SessionConfig.relay_auth`）。
     pub relay_authenticated: bool,
+    /// spool 磁盘总预算（字节，对应 `[limits] max_spool_mib`；安全审计 M-8）。
+    ///
+    /// 覆盖 `spool_dir` 下 `tmp/`、`queue/`、`active/`、`deferred/`、`failed/` 的全部
+    /// 普通文件；达到上限后 `DATA`/`RCPT` 返回 `452 4.3.1` 临时失败。默认 2048 MiB。
+    pub max_spool_bytes: u64,
+    /// 25 端口每来源 IP 每窗口允许的未知本地收件人数（`[limits] rcpt_probe_threshold`，
+    /// 安全审计 M-3）；达到后窗口内该 IP 的 RCPT 一律 `450 4.7.1`。
+    pub rcpt_probe_threshold: u32,
+    /// 未知本地收件人探测计数窗口（`[limits] rcpt_probe_window_secs`）。
+    pub rcpt_probe_window_secs: u64,
 }
 
 impl DeliveryConfig {
@@ -273,6 +288,9 @@ impl DeliveryConfig {
             maildir_base: maildir_base.into(),
             spool_dir: spool_dir.into(),
             relay_authenticated: false,
+            max_spool_bytes: spool_budget::DEFAULT_MAX_SPOOL_MIB * 1024 * 1024,
+            rcpt_probe_threshold: rustmail_core::config::DEFAULT_RCPT_PROBE_THRESHOLD,
+            rcpt_probe_window_secs: rustmail_core::config::DEFAULT_RCPT_PROBE_WINDOW_SECS,
         }
     }
 
@@ -283,6 +301,19 @@ impl DeliveryConfig {
 
     pub fn with_relay_authenticated(mut self, enabled: bool) -> Self {
         self.relay_authenticated = enabled;
+        self
+    }
+
+    /// 设置 spool 磁盘预算（字节，`[limits] max_spool_mib * 1 MiB`；安全审计 M-8）。
+    pub fn with_max_spool_bytes(mut self, max_spool_bytes: u64) -> Self {
+        self.max_spool_bytes = max_spool_bytes.max(1);
+        self
+    }
+
+    /// 设置 RCPT 探测限速阈值与窗口秒数（`[limits] rcpt_probe_*`；安全审计 M-3）。
+    pub fn with_rcpt_probe(mut self, threshold: u32, window_secs: u64) -> Self {
+        self.rcpt_probe_threshold = threshold.max(1);
+        self.rcpt_probe_window_secs = window_secs.max(1);
         self
     }
 
@@ -321,6 +352,10 @@ pub struct DeliveryMetricsSnapshot {
     pub rejected_unknown_recipient: u64,
     pub rejected_over_quota: u64,
     pub rejected_relay: u64,
+    /// 因未知本地收件人探测超阈值被 `450 4.7.1` 临时拒绝的 RCPT 次数（安全审计 M-3）。
+    pub rejected_rcpt_probe: u64,
+    /// 因 spool 磁盘达到 `max_spool_mib` 被 `452 4.3.1` 临时拒绝的次数（安全审计 M-8）。
+    pub rejected_spool_full: u64,
     /// 自有域名未生效（`pending_*` / `rejected`）被 `RCPT` 拒绝的次数（`550 5.7.1`）。
     pub rejected_domain_pending: u64,
     pub rejected_sender: u64,
@@ -360,6 +395,8 @@ struct DeliveryMetrics {
     rejected_unknown_recipient: AtomicU64,
     rejected_over_quota: AtomicU64,
     rejected_relay: AtomicU64,
+    rejected_rcpt_probe: AtomicU64,
+    rejected_spool_full: AtomicU64,
     rejected_domain_pending: AtomicU64,
     rejected_sender: AtomicU64,
     aborted: AtomicU64,
@@ -388,6 +425,8 @@ impl DeliveryMetrics {
             rejected_unknown_recipient: self.rejected_unknown_recipient.load(Ordering::Relaxed),
             rejected_over_quota: self.rejected_over_quota.load(Ordering::Relaxed),
             rejected_relay: self.rejected_relay.load(Ordering::Relaxed),
+            rejected_rcpt_probe: self.rejected_rcpt_probe.load(Ordering::Relaxed),
+            rejected_spool_full: self.rejected_spool_full.load(Ordering::Relaxed),
             rejected_domain_pending: self.rejected_domain_pending.load(Ordering::Relaxed),
             rejected_sender: self.rejected_sender.load(Ordering::Relaxed),
             aborted: self.aborted.load(Ordering::Relaxed),
@@ -423,6 +462,10 @@ pub struct DeliveryService {
     /// 可选自有域名路由（`[byod] enabled = false` 时不注入，非本地域行为不变）。
     domains_byod: Option<Arc<dyn DomainLookup>>,
     metrics: DeliveryMetrics,
+    /// spool 磁盘预算（安全审计 M-8）。
+    spool_budget: Arc<SpoolBudget>,
+    /// 25 端口未知收件人探测计数（安全审计 M-3）。
+    probe: RcptProbeTracker,
     seq: AtomicU64,
     /// 连接（会话）标识序列：只用于日志关联，不影响投递语义。
     session_seq: AtomicU64,
@@ -454,6 +497,14 @@ impl DeliveryService {
             path: config.spool_dir.clone(),
             source,
         })?;
+        let spool_budget = Arc::new(SpoolBudget::new(
+            config.spool_dir.clone(),
+            config.max_spool_bytes,
+        ));
+        let probe = RcptProbeTracker::new(
+            config.rcpt_probe_threshold,
+            std::time::Duration::from_secs(config.rcpt_probe_window_secs),
+        );
         let stores = StoreRegistry::new(config.maildir_base.clone(), config.store_options.clone());
         Ok(Self {
             config,
@@ -465,6 +516,8 @@ impl DeliveryService {
             notify: None,
             domains_byod: None,
             metrics: DeliveryMetrics::default(),
+            spool_budget,
+            probe,
             seq: AtomicU64::new(1),
             session_seq: AtomicU64::new(1),
         })
@@ -564,6 +617,16 @@ impl DeliveryService {
 
     pub fn metrics(&self) -> DeliveryMetricsSnapshot {
         self.metrics.snapshot()
+    }
+
+    /// spool 磁盘预算（handler / 过滤器转发共用；安全审计 M-8）。
+    pub(super) fn spool_budget(&self) -> &Arc<SpoolBudget> {
+        &self.spool_budget
+    }
+
+    /// RCPT 探测限速器（安全审计 M-3）。
+    pub(super) fn probe(&self) -> &RcptProbeTracker {
+        &self.probe
     }
 
     /// 为一条连接创建 handler（廉价：只持有 `Arc`）。

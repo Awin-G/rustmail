@@ -1,0 +1,357 @@
+# rustmail Prometheus 告警规则
+#
+# 用法：放到 Prometheus 的 rules 目录（如 /etc/prometheus/rules/rustmail.rules.yml），
+#       在 prometheus.yml 的 rule_files 中引用后 reload。
+#       校验：promtool check rules deploy/monitoring/prometheus-rustmail.rules.yml
+#
+# 依赖的抓取 job（完整配置见 README.md）：
+#   - job="rustmail"       直接抓 127.0.0.1:8443/metrics（仅回环；跨机用 SSH 隧道）
+#   - job="node"           node_exporter（本机 127.0.0.1:9100），用于磁盘告警/面板
+#   - job="blackbox-tls"   blackbox_exporter 的 tcp_ssl 探针：465/993/995 的 TCP+TLS 握手
+#                          （只输出 probe_success；blackbox 的 tcp 探针**不**输出证书到期指标）
+#   - job="blackbox-https" blackbox_exporter 的 https_200 探针：nginx HTTPS / MTA-STS，
+#                          是 probe_ssl_earliest_cert_expiry 的来源（证书到期规则依赖它）
+#   - job="blackbox-http"  blackbox_exporter 探测本机 http://127.0.0.1:8443/metrics（可选）
+#
+# 指标真实性（已对照源码，详见 README.md「指标与来源」）：
+#   rustmail_* 核心指标由 crates/rustmail-web/src/metrics.rs 渲染（api/stats.rs 调用）；
+#   rustmail_disk_* 由 crates/rustmail-admin/src/stats.rs 注入；
+#   smtp_* / outbound_* / mtasts_* / notify_* 由 SMTP 侧 extra_metrics 追加；
+#   rustmail_web_auth_* 由 crates/rustmail-web/src/metrics.rs append_auth_metrics 追加；
+#   probe_* 来自 blackbox_exporter，node_filesystem_* 来自 node_exporter。
+#
+# 重要限制：
+#   * SMTP/IMAP/POP3 协议侧认证失败目前**没有**独立 Prometheus 计数器；本文件只用
+#     rustmail_web_auth_* 覆盖 Web 管理面板的限速/闸门/旧密码，协议侧爆破仍依赖
+#     fail2ban + journald 日志（`event=auth_failure`）。日志告警示例见 README.md。
+#   * 连接数上限未暴露为指标；RustmailConnectionsNearLimit 按生产参考配置
+#     `deploy/production/config.toml` 的 `[limits] max_connections = 1024` 的 ~90%（900）设定；
+#     若使用 `deploy/config.example.toml` 默认 2048，请把阈值改为 1800、仪表盘上限改为 2048。
+#   * 磁盘规则默认 mountpoint="/"、job="node"；/var 单独挂载或 job 名不同请调整。
+#   * 证书到期规则用 probe_ssl_earliest_cert_expiry{job="blackbox-https"}；该指标只由
+#     blackbox 的 HTTP(S) prober 输出，tcp_ssl 探针不输出。邮件端口 465/993/995/25/587 的
+#     证书天数由 deploy/check-mail-ports.sh（cron/外部监控）补充；若邮件端口与 nginx 用同一张
+#     证书，blackbox-https 已覆盖续期风险，若各自独立证书则需要脚本/额外 HTTPS 探针覆盖。
+#
+# 告警路由建议（Alertmanager）与每条告警的处置见 deploy/monitoring/README.md 与
+# docs/operations/observability.md。
+
+groups:
+  - name: rustmail-availability
+    interval: 30s
+    rules:
+      - alert: RustmailInstanceDown
+        expr: up{job="rustmail"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          component: rustmail
+        annotations:
+          summary: "rustmail 实例 {{ $labels.instance }} 抓取失败（up==0）"
+          description: "Prometheus 连续 2 分钟无法从 {{ $labels.instance }} 抓取 /metrics。可能是 rustmail 进程崩溃、8443 未监听、/metrics 返回非 2xx（例如非回环来源 403），或本机 nginx/防火墙阻断。先看 systemctl status rustmail、journalctl -u rustmail -b -p err，再验证 ss -ltnp | grep 8443 与 curl -sS http://127.0.0.1:8443/metrics。"
+          runbook: "https://awin-g.github.io/rustmail/deployment/troubleshooting/#2"
+
+      - alert: RustmailMetricsUnreachable
+        expr: probe_success{job="blackbox-http"} == 0
+        for: 3m
+        labels:
+          severity: warning
+          component: rustmail
+        annotations:
+          summary: "rustmail /metrics 独立探测失败（blackbox-http）"
+          description: "blackbox_exporter 对 http://127.0.0.1:8443/metrics 的探测连续 3 分钟失败或返回非 2xx。即使 Prometheus 的 up 仍为 1，也要排查 /metrics 是否被 nginx 白名单/XFF 覆盖误伤（非回环来源会拿到 403）、管理 API 是否只绑回环，以及本机抓取链路是否正常。"
+          runbook: "https://awin-g.github.io/rustmail/deployment/troubleshooting/#12-502-401-403-metrics-403"
+
+      - alert: RustmailMetricsStale
+        expr: (time() - rustmail_scrape_timestamp_seconds) > 300 and on(instance, job) (up{job="rustmail"} == 1)
+        for: 5m
+        labels:
+          severity: warning
+          component: rustmail
+        annotations:
+          summary: "rustmail 指标采集停滞（rustmail_scrape_timestamp_seconds 超过 5 分钟未更新）"
+          description: "抓取本身成功（up==1），但快照时间戳 {{ $labels.instance }} 超过 5 分钟未前进，说明统计采样/事件循环可能卡住或主机时钟异常。检查 journalctl -u rustmail 最近错误、systemd-cgtop、队列与连接数是否冻结。"
+          runbook: "https://awin-g.github.io/rustmail/deployment/troubleshooting/#12-502-401-403-metrics-403"
+
+      - alert: RustmailProcessRestarted
+        expr: time() - rustmail_uptime_seconds < 300
+        for: 2m
+        labels:
+          severity: warning
+          component: rustmail
+        annotations:
+          summary: "rustmail 进程刚刚重启（运行时长 < 5 分钟）"
+          description: "{{ $labels.instance }} 的进程运行时长不足 5 分钟。计划内重启可忽略；若反复触发，检查是否崩溃循环（journalctl -u rustmail -b -p err、systemd 的 Restart=on-failure 计数、OOM 与配置错误）。"
+          runbook: "https://awin-g.github.io/rustmail/deployment/troubleshooting/#2"
+
+  - name: rustmail-memory-connections
+    interval: 30s
+    rules:
+      - alert: RustmailMemoryRssNearSoft
+        expr: rustmail_memory_rss_bytes > 0.85 * rustmail_memory_soft_limit_bytes
+        for: 10m
+        labels:
+          severity: warning
+          component: rustmail
+        annotations:
+          summary: "rustmail RSS 接近内存软上限（>85% soft_limit）"
+          description: "{{ $labels.instance }} 的 RSS 持续 10 分钟高于 rustmail_memory_soft_limit_bytes 的 85%（当前 {{ $value | humanize1024 }}B）。到软水位会拒绝新连接/降载；先看连接数、并发认证与队列（troubleshooting §11、docs/architecture/memory-budget.md），确认 MALLOC_ARENA_MAX=2 未被覆盖，必要时按容量规划调小 [limits] max_connections 或 per_connection_memory_kib。"
+          runbook: "https://awin-g.github.io/rustmail/deployment/troubleshooting/#11-limit"
+
+      - alert: RustmailMemoryRssNearHard
+        expr: rustmail_memory_rss_bytes > 0.9 * rustmail_memory_hard_limit_bytes
+        for: 5m
+        labels:
+          severity: critical
+          component: rustmail
+        annotations:
+          summary: "rustmail RSS 逼近内存硬上限（>90% hard_limit）"
+          description: "{{ $labels.instance }} 的 RSS 持续 5 分钟高于 rustmail_memory_hard_limit_bytes 的 90%（当前 {{ $value | humanize1024 }}B），接近应用硬水位与 systemd MemoryMax=200M 兜底。可能很快断开最久空闲连接或被 OOM；立即检查连接/队列峰值、近期配置变更与内存泄漏，必要时重启服务并保留现场。"
+          runbook: "https://awin-g.github.io/rustmail/deployment/troubleshooting/#11-limit"
+
+      - alert: RustmailMemoryAccountedHigh
+        expr: rustmail_memory_accounted_bytes > 0.8 * rustmail_memory_soft_limit_bytes
+        for: 10m
+        labels:
+          severity: warning
+          component: rustmail
+        annotations:
+          summary: "rustmail 记账内存（连接缓冲）超过软上限的 80%"
+          description: "{{ $labels.instance }} 的 rustmail_memory_accounted_bytes 持续 10 分钟超过 soft_limit 的 80%（当前 {{ $value | humanize1024 }}B）。该值按连接数 × per_connection_memory_kib 计；结合 rustmail_connections 判断是正常连接增长还是慢速连接攻击/泄漏。"
+          runbook: "https://awin-g.github.io/rustmail/deployment/troubleshooting/#11-limit"
+
+      - alert: RustmailConnectionsNearLimit
+        expr: sum by (instance) (rustmail_connections) >= 900
+        for: 10m
+        labels:
+          severity: warning
+          component: rustmail
+        annotations:
+          summary: "rustmail 连接数接近上限（生产参考 max_connections=1024 的 ~90%）"
+          description: "{{ $labels.instance }} 过去 10 分钟总连接数持续 ≥900（当前 {{ $value }}）。本阈值按生产参考配置 [limits] max_connections=1024 的约 90% 硬编码；若你使用 config.example.toml 默认 2048，请把阈值改为 1800（并同步仪表盘上限 2048）。到上限后新连接会被拒绝；看 rustmail_connections{type=...} 的协议分布与来源 IP，必要时限流、封禁或调大 max_connections（同时核对内存预算）。"
+          runbook: "https://awin-g.github.io/rustmail/deployment/troubleshooting/#11-limit"
+
+      - alert: RustmailSmtpIdleHigh
+        expr: rustmail_connections{type="smtp_idle"} > 200
+        for: 10m
+        labels:
+          severity: warning
+          component: rustmail
+        annotations:
+          summary: "rustmail SMTP 空闲连接数偏高（>200）"
+          description: "{{ $labels.instance }} 的 rustmail_connections{type=\"smtp_idle\"} 持续 10 分钟超过 200。可能是慢速攻击/连接未正常 QUIT；核对来源 IP 与活跃连接，结合 fail2ban 与连接超时配置。"
+          runbook: "https://awin-g.github.io/rustmail/operations/observability/"
+
+  - name: rustmail-queue-delivery
+    interval: 30s
+    rules:
+      - alert: RustmailQueueBacklog
+        expr: rustmail_queue_depth > 500
+        for: 10m
+        labels:
+          severity: warning
+          component: rustmail
+        annotations:
+          summary: "rustmail 出站队列积压（rustmail_queue_depth > 500）"
+          description: "{{ $labels.instance }} 的待投递队列（queue/ + active/）持续 10 分钟 >500，当前 {{ $value }}。通常是对端 4xx、DNS、TLS 或出站 25 被封；看 rustmail_queue_oldest_seconds、smtp_queue_depth 与 journalctl 投递日志，必要时暂停发送或清理队列。"
+          runbook: "https://awin-g.github.io/rustmail/deployment/troubleshooting/#8"
+
+      - alert: RustmailQueueDeferredHigh
+        expr: rustmail_queue_deferred > 500
+        for: 10m
+        labels:
+          severity: warning
+          component: rustmail
+        annotations:
+          summary: "rustmail 延迟队列偏大（rustmail_queue_deferred > 500）"
+          description: "{{ $labels.instance }} 的 deferred/ 队列持续 10 分钟 >500（当前 {{ $value }}），说明大量投递在等重试。检查对端 4xx、DNS 解析、TLS 握手与出站网络；重试计划见 troubleshooting §8。"
+          runbook: "https://awin-g.github.io/rustmail/deployment/troubleshooting/#8"
+
+      - alert: RustmailQueueOldestStuck
+        expr: rustmail_queue_oldest_seconds > 3600
+        for: 10m
+        labels:
+          severity: warning
+          component: rustmail
+        annotations:
+          summary: "rustmail 队列最老项等待超过 1 小时"
+          description: "{{ $labels.instance }} 的 rustmail_queue_oldest_seconds 持续 10 分钟 >3600（当前 {{ $value }} 秒）。queue/active 中条目长时间未被投递；检查 outbound worker 是否卡住、对端是否持续超时或 4xx，以及日志中的投递/重试记录。"
+          runbook: "https://awin-g.github.io/rustmail/deployment/troubleshooting/#8"
+
+      - alert: RustmailQueueFailedHigh
+        expr: rustmail_queue_failed > 10
+        for: 10m
+        labels:
+          severity: warning
+          component: rustmail
+        annotations:
+          summary: "rustmail 失败队列条目偏多（rustmail_queue_failed > 10）"
+          description: "{{ $labels.instance }} 的 failed/ 队列持续 10 分钟 >10（当前 {{ $value }}），表示已有终态失败（5xx / 重试耗尽）。通过面板 GET /api/queue 或 spool 目录查看失败原因；确认是单封坏信还是系统性退信后，按需重投或清理。"
+          runbook: "https://awin-g.github.io/rustmail/deployment/troubleshooting/#8"
+
+      - alert: RustmailDeliverySuccessRateLow
+        expr: rustmail_delivery_success_rate < 0.9 and rustmail_delivery_attempts_total > 50
+        for: 10m
+        labels:
+          severity: warning
+          component: rustmail
+        annotations:
+          summary: "rustmail 投递成功率低于 90%"
+          description: "{{ $labels.instance }} 的进程生命周期投递成功率持续 10 分钟 <0.9（当前 {{ $value }}，累计尝试 >50）。注意该 gauge 从进程启动累计，重启后会重置；结合 rustmail_delivery_failure_total 的增量与日志判断是否真实恶化。"
+          runbook: "https://awin-g.github.io/rustmail/deployment/troubleshooting/#8"
+
+      - alert: RustmailDeliveryFailureRateHigh
+        expr: >-
+          (sum by (instance) (rate(rustmail_delivery_failure_total[15m]))
+           / clamp_min(sum by (instance) (rate(rustmail_delivery_attempts_total[15m])), 0.001)) > 0.5
+          and (sum by (instance) (increase(rustmail_delivery_attempts_total[15m])) >= 20)
+        for: 10m
+        labels:
+          severity: critical
+          component: rustmail
+        annotations:
+          summary: "rustmail 出站投递失败率超过 50%"
+          description: "{{ $labels.instance }} 过去 15 分钟投递失败占比超过 50%，且尝试次数 ≥20。属于系统性出站故障：优先检查出站 25 是否被封、DNS/MX 解析、TLS 与对端拒收（550 5.7.*），再看队列与日志；必要时临时暂停出站避免堆积。"
+          runbook: "https://awin-g.github.io/rustmail/deployment/troubleshooting/#7-550-57"
+
+      - alert: RustmailDeliveryFailureSpike
+        expr: sum by (instance) (increase(rustmail_delivery_failure_total[10m])) > 20
+        for: 5m
+        labels:
+          severity: warning
+          component: rustmail
+        annotations:
+          summary: "rustmail 投递失败次数突增（10 分钟 >20 次）"
+          description: "{{ $labels.instance }} 过去 10 分钟 rustmail_delivery_failure_total 增量 >20（当前 {{ $value }}）。可能为对端 5xx/4xx、网络抖动或 DNS 问题；结合失败率规则与投递日志判断影响面。"
+          runbook: "https://awin-g.github.io/rustmail/deployment/troubleshooting/#8"
+
+      - alert: RustmailDeliveryLatencyP95High
+        expr: rustmail_delivery_latency_seconds{quantile="0.95"} > 30
+        for: 10m
+        labels:
+          severity: warning
+          component: rustmail
+        annotations:
+          summary: "rustmail 投递延迟 P95 超过 30 秒"
+          description: "{{ $labels.instance }} 的 rustmail_delivery_latency_seconds{quantile=\"0.95\"} 持续 10 分钟 >30s（当前 {{ $value }} 秒）。多为对端或网络慢、DNS 超时；检查对端 MX 连通性、[mailauth] dns_timeout_ms 与出口网络。"
+          runbook: "https://awin-g.github.io/rustmail/deployment/troubleshooting/#10-dns"
+
+  - name: rustmail-auth
+    interval: 30s
+    rules:
+      - alert: RustmailPanelAuthRateLimitedSpike
+        expr: sum by (instance) (increase(rustmail_web_auth_ip_limited_total[5m])) > 20
+        for: 5m
+        labels:
+          severity: warning
+          component: rustmail
+        annotations:
+          summary: "面板登录被 per-IP 限速次数突增（疑似爆破）"
+          description: "{{ $labels.instance }} 过去 5 分钟 rustmail_web_auth_ip_limited_total 增量 >20（当前 {{ $value }}），即面板 /api/login 被 per-IP 令牌桶以 HTTP 429 拒绝的次数突增。注意：该指标只覆盖 Web 管理面板；SMTP/IMAP/POP3 认证失败没有独立 Prometheus 计数器，仍由 fail2ban 与 journald 的 event=auth_failure 覆盖。先 fail2ban-client status rustmail，再查 journalctl 与来源 IP，必要时封禁。"
+          runbook: "https://awin-g.github.io/rustmail/deployment/troubleshooting/#14-fail2ban"
+
+      - alert: RustmailPanelAuthBusy
+        expr: sum by (instance) (increase(rustmail_web_auth_busy_total[5m])) > 5
+        for: 5m
+        labels:
+          severity: warning
+          component: rustmail
+        annotations:
+          summary: "面板认证并发闸门排队超时（503）增多"
+          description: "{{ $labels.instance }} 过去 5 分钟 rustmail_web_auth_busy_total 增量 >5（当前 {{ $value }}），表示 argon2id 并发槽位被占满、面板登录返回 503。可能是面板登录洪泛或并发认证压力；查 fail2ban、面板访问日志与登录来源，必要时限流/封禁。"
+          runbook: "https://awin-g.github.io/rustmail/deployment/troubleshooting/#14-fail2ban"
+
+      - alert: RustmailPanelAuthStalePassword
+        expr: sum by (instance) (increase(rustmail_web_auth_stale_password_total[15m])) > 10
+        for: 5m
+        labels:
+          severity: info
+          component: rustmail
+        annotations:
+          summary: "面板登录命中历史密码的次数偏多"
+          description: "{{ $labels.instance }} 过去 15 分钟 rustmail_web_auth_stale_password_total 增量 >10（当前 {{ $value }}）：有客户端仍用旧密码重试（不计账号失败/锁号，但计入 per-IP 限速）。多为改密后客户端未更新；提醒用户更新密码即可，若伴随 ip_limited 激增则按爆破处理。"
+          runbook: "https://awin-g.github.io/rustmail/deployment/troubleshooting/#9"
+
+  - name: rustmail-storage
+    interval: 30s
+    rules:
+      - alert: RustmailDiskSpaceLow
+        expr: >-
+          (node_filesystem_avail_bytes{job="node",mountpoint="/",fstype!~"tmpfs|overlay|squashfs|ramfs"}
+           / node_filesystem_size_bytes{job="node",mountpoint="/",fstype!~"tmpfs|overlay|squashfs|ramfs"}) < 0.15
+        for: 10m
+        labels:
+          severity: warning
+          component: rustmail
+        annotations:
+          summary: "rustmail 主机根分区可用空间低于 15%"
+          description: "{{ $labels.instance }} 的 {{ $labels.mountpoint }} 可用空间持续 10 分钟低于 15%（当前 {{ $value | humanizePercentage }}）。Maildir、spool、备份与 journald 都可能写满磁盘；先 df -h 与 du -sh /var/mail /var/spool/rustmail /var/backups/rustmail，再清理日志/旧备份或扩容。若 /var 单独挂载，请把规则里的 mountpoint 改为 /var。"
+          runbook: "https://awin-g.github.io/rustmail/operations/observability/"
+
+      - alert: RustmailDiskSpaceCritical
+        expr: >-
+          (node_filesystem_avail_bytes{job="node",mountpoint="/",fstype!~"tmpfs|overlay|squashfs|ramfs"}
+           / node_filesystem_size_bytes{job="node",mountpoint="/",fstype!~"tmpfs|overlay|squashfs|ramfs"}) < 0.05
+        for: 5m
+        labels:
+          severity: critical
+          component: rustmail
+        annotations:
+          summary: "rustmail 主机根分区可用空间低于 5%"
+          description: "{{ $labels.instance }} 的 {{ $labels.mountpoint }} 可用空间持续 5 分钟低于 5%（当前 {{ $value | humanizePercentage }}）。写入可能失败，收信/队列/备份都会受损；立即清理或扩容，并确认队列与 Maildir 未写坏。"
+          runbook: "https://awin-g.github.io/rustmail/operations/observability/"
+
+      - alert: RustmailDiskWillFillSoon
+        expr: >-
+          predict_linear(node_filesystem_avail_bytes{job="node",mountpoint="/",fstype!~"tmpfs|overlay|squashfs|ramfs"}[6h], 24 * 3600) < 0
+          and (node_filesystem_avail_bytes{job="node",mountpoint="/",fstype!~"tmpfs|overlay|squashfs|ramfs"}
+               / node_filesystem_size_bytes{job="node",mountpoint="/",fstype!~"tmpfs|overlay|squashfs|ramfs"}) < 0.25
+        for: 30m
+        labels:
+          severity: warning
+          component: rustmail
+        annotations:
+          summary: "rustmail 主机磁盘按当前增速预计 24 小时内写满"
+          description: "{{ $labels.instance }} 的 {{ $labels.mountpoint }} 按过去 6 小时趋势线性外推将在 24 小时内耗尽（且当前可用 <25%）。检查 Maildir/spool/备份/日志增长来源，提前清理或扩容；若增长是正常业务量，评估磁盘配额与归档策略。"
+          runbook: "https://awin-g.github.io/rustmail/operations/observability/"
+
+  - name: rustmail-tls
+    interval: 30s
+    rules:
+      - alert: RustmailTlsCertExpiringSoon
+        expr: >-
+          ((probe_ssl_earliest_cert_expiry{job="blackbox-https"} - time()) < 14 * 86400)
+          and ((probe_ssl_earliest_cert_expiry{job="blackbox-https"} - time()) >= 3 * 86400)
+          and (probe_ssl_earliest_cert_expiry{job="blackbox-https"} > 0)
+        for: 10m
+        labels:
+          severity: warning
+          component: rustmail
+        annotations:
+          summary: "HTTPS 证书将在 14 天内到期（{{ $labels.instance }}）"
+          description: "blackbox_exporter 的 HTTPS 探针（job=blackbox-https）探测到 {{ $labels.instance }} 的证书剩余 {{ $value | humanizeDuration }}（≤14 天且 >3 天）。检查证书续期任务（certbot/ACME）、/etc/rustmail/tls 与 nginx 证书是否同步更新，以及续期后是否已 reload/restart。若邮件端口 465/993/995 使用与 HTTPS 不同的证书，用 deploy/check-mail-ports.sh 的证书天数检查覆盖。"
+          runbook: "https://awin-g.github.io/rustmail/deployment/troubleshooting/#6"
+
+      - alert: RustmailTlsCertExpiringCritical
+        expr: >-
+          ((probe_ssl_earliest_cert_expiry{job="blackbox-https"} - time()) < 3 * 86400)
+          and (probe_ssl_earliest_cert_expiry{job="blackbox-https"} > 0)
+        for: 5m
+        labels:
+          severity: critical
+          component: rustmail
+        annotations:
+          summary: "HTTPS 证书将在 3 天内到期或已过期（{{ $labels.instance }}）"
+          description: "blackbox_exporter 的 HTTPS 探针（job=blackbox-https）探测到 {{ $labels.instance }} 的证书不足 3 天或已过期，客户端会告警甚至拒绝连接。立即续期并 reload rustmail（SIGHUP）/nginx，随后用 openssl s_client 复核服务端实际出示的证书链与到期日；邮件端口证书用 deploy/check-mail-ports.sh 同步复核。"
+          runbook: "https://awin-g.github.io/rustmail/deployment/troubleshooting/#6"
+
+      - alert: RustmailTlsProbeFailed
+        expr: probe_success{job=~"blackbox-(tls|https)"} == 0
+        for: 5m
+        labels:
+          severity: critical
+          component: rustmail
+        annotations:
+          summary: "TLS/HTTPS 探测失败（{{ $labels.instance }}）"
+          description: "blackbox_exporter 连续 5 分钟无法完成对 {{ $labels.instance }} 的 TLS 握手（blackbox-tls，465/993/995）或 HTTPS 探测（blackbox-https，443/MTA-STS）。可能证书已过期/链不完整、SNI 配置错误、端口未监听，或 HTTPS 探针返回非 200（如 MTA-STS 404）。用 openssl s_client -connect ... -servername ... 与 ss -ltnp 复核；证书到期若已导致握手失败，会由本规则兜底。"
+          runbook: "https://awin-g.github.io/rustmail/deployment/troubleshooting/#6"

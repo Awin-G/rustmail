@@ -26,6 +26,17 @@ key = "/etc/rustmail/tls/privkey.pem"
 max_message_size = 52428800      # 50 MiB
 max_recipients = 100
 max_connections = 2048
+# 每个来源 IP 的同时连接上限（SMTP/IMAP/POP3 各监听器独立计数，范围 1..=max_connections）。
+# 防止单个 IP 占满全局连接（安全审计 M-2）；超限连接回 421/BYE/-ERR 或干净关闭。
+max_connections_per_ip = 64
+# 25 端口未知本地收件人（RCPT）探测缓解（安全审计 M-3）：
+# 同一 IP 在一个窗口内超过阈值后，窗口剩余时间内的 RCPT 一律临时拒绝（450 4.7.1），
+# 日志记 event=rcpt_probe；正常收件人不受影响。阈值范围 1..=1000，窗口范围 1..=86400 秒。
+rcpt_probe_threshold = 10
+rcpt_probe_window_secs = 300
+# spool（出站队列 + DATA 临时文件）磁盘上限（MiB，1..=65536）；超限回 452 4.3.1 临时失败，
+# 防止队列/在途邮件写满磁盘（安全审计 M-8）。
+max_spool_mib = 2048
 idle_timeout_secs = 1800
 read_timeout_secs = 300
 per_connection_memory_kib = 256

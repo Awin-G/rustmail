@@ -1,0 +1,25 @@
+# rustmail 每日备份定时器
+#
+# 安装：
+#   sudo install -m 0755 deploy/backup.sh /usr/local/sbin/rustmail-backup.sh
+#   sudo install -m 0644 deploy/rustmail-backup.service /etc/systemd/system/rustmail-backup.service
+#   sudo install -m 0644 deploy/rustmail-backup.timer   /etc/systemd/system/rustmail-backup.timer
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now rustmail-backup.timer
+#   systemctl list-timers --all | grep rustmail-backup
+#
+# 触发时间按系统本地时区计算（03:30 起 0–10 分钟内随机执行，避免多台机器同时压备份盘）。
+# 需要固定 UTC 可写 OnCalendar=*-*-* 03:30:00 UTC（或改成你希望的本地时间）。
+
+[Unit]
+Description=每日 rustmail 备份（03:30 本地时间，随机延迟 ≤10 分钟）
+Documentation=https://awin-g.github.io/rustmail/deployment/backup-restore/
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+RandomizedDelaySec=10min
+Persistent=true
+Unit=rustmail-backup.service
+
+[Install]
+WantedBy=timers.target

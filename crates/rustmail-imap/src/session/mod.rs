@@ -63,6 +63,11 @@ pub struct ServerConfig {
     pub idle_poll_interval: Duration,
     /// 并发连接上限（`serve::Server` 用信号量控制）。
     pub max_connections: usize,
+    /// 单个来源 IP 的同时连接上限（[`crate::serve::PerIpLimiter`] 控制，安全审计 M-2）。
+    ///
+    /// 全局 `max_connections` 仍是硬上限；本项防止单个 IP 占满全部连接。
+    /// 默认 64（与 `[limits] max_connections_per_ip` 一致）。
+    pub max_connections_per_ip: usize,
     /// `APPEND` 接受的单封上限（与 store 的 `max_message_size` 保持同值）。
     pub append_limit: u64,
     /// 层次分隔符（与 `LIST`/`NAMESPACE`/`CREATE` 三处统一，`imap-extensions.md` §2.3.1）。
@@ -99,6 +104,7 @@ impl Default for ServerConfig {
             idle_timeout: Duration::from_secs(30 * 60),
             idle_poll_interval: Duration::from_secs(1),
             max_connections: 1024,
+            max_connections_per_ip: 64,
             append_limit: 50 * 1024 * 1024,
             delimiter: b'/',
             namespace_prefix: String::new(),
@@ -263,6 +269,20 @@ impl Session {
             condstore_enabled: false,
             qresync_enabled: false,
         }
+    }
+
+    /// 把会话标记为**初始即处于 TLS 保护下**（隐式 TLS 监听器，如 993 端口）。
+    ///
+    /// 默认 `false`（明文连接；`STARTTLS` 成功后由会话自己置 `true`）。置 `true` 后：
+    /// - `capabilities()` 不含 `STARTTLS`、不含 `LOGINDISABLED`，且始终宣告 `AUTH=PLAIN`；
+    /// - `LOGIN`/`AUTHENTICATE` 不受 `allow_plaintext_login` 限制（连接已被 TLS 保护）；
+    /// - `STARTTLS` 命令回 tagged `BAD`，不会进入第二次 TLS 握手。
+    ///
+    /// `tls_upgrader` 在隐式 TLS 会话里可以是 `None` 或 `Some`（`Some` 仅由二进制层
+    /// 按监听器复用同一份 `ConnectionContext` 时出现，能力串与命令行为不受影响）。
+    pub fn with_tls_active(mut self, active: bool) -> Self {
+        self.tls_active = active;
+        self
     }
 
     /// 连接主循环：问候 → 读命令 → 执行 → 关闭。

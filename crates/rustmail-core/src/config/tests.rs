@@ -527,3 +527,138 @@ fn rejects_bad_spill_budget_and_empty_dir() {
         );
     }
 }
+
+// ---- 0.2 安全收口配置：per-IP 连接上限 / RCPT 探测窗口 / spool 磁盘上限 ----
+
+#[test]
+fn limits_02_security_defaults() {
+    let c = Config::from_toml(MINIMAL).unwrap();
+    assert_eq!(c.limits.max_connections_per_ip, 64);
+    assert_eq!(c.limits.rcpt_probe_threshold, 10);
+    assert_eq!(c.limits.rcpt_probe_window_secs, 300);
+    assert_eq!(c.limits.max_spool_mib, 2048);
+    assert_eq!(c.limits.max_connections, 2048);
+}
+
+#[test]
+fn limits_02_security_overrides_parse() {
+    let text = format!(
+        "{MINIMAL}\n[limits]\nmax_connections = 100\nmax_connections_per_ip = 100\nrcpt_probe_threshold = 25\nrcpt_probe_window_secs = 60\nmax_spool_mib = 4096\n"
+    );
+    let c = Config::from_toml(&text).unwrap();
+    assert_eq!(c.limits.max_connections_per_ip, 100);
+    assert_eq!(c.limits.rcpt_probe_threshold, 25);
+    assert_eq!(c.limits.rcpt_probe_window_secs, 60);
+    assert_eq!(c.limits.max_spool_mib, 4096);
+}
+
+#[test]
+fn limits_02_rejects_per_ip_zero_or_above_global() {
+    let zero = format!("{MINIMAL}\n[limits]\nmax_connections_per_ip = 0\n");
+    let err = Config::from_toml(&zero).unwrap_err().to_string();
+    assert!(err.contains("limits.max_connections_per_ip"), "{err}");
+
+    let above = format!("{MINIMAL}\n[limits]\nmax_connections = 32\nmax_connections_per_ip = 64\n");
+    let err = Config::from_toml(&above).unwrap_err().to_string();
+    assert!(err.contains("limits.max_connections_per_ip"), "{err}");
+
+    let equal = format!("{MINIMAL}\n[limits]\nmax_connections = 32\nmax_connections_per_ip = 32\n");
+    assert!(
+        Config::from_toml(&equal).is_ok(),
+        "等于 max_connections 合法"
+    );
+}
+
+#[test]
+fn limits_02_rejects_bad_rcpt_probe_threshold() {
+    for value in ["0", "1001"] {
+        let text = format!("{MINIMAL}\n[limits]\nrcpt_probe_threshold = {value}\n");
+        let err = Config::from_toml(&text).unwrap_err().to_string();
+        assert!(
+            err.contains("limits.rcpt_probe_threshold"),
+            "{value}: {err}"
+        );
+    }
+    let ok = format!("{MINIMAL}\n[limits]\nrcpt_probe_threshold = 1000\n");
+    assert!(Config::from_toml(&ok).is_ok());
+}
+
+#[test]
+fn limits_02_rejects_bad_rcpt_probe_window() {
+    for value in ["0", "86401"] {
+        let text = format!("{MINIMAL}\n[limits]\nrcpt_probe_window_secs = {value}\n");
+        let err = Config::from_toml(&text).unwrap_err().to_string();
+        assert!(
+            err.contains("limits.rcpt_probe_window_secs"),
+            "{value}: {err}"
+        );
+    }
+    let ok = format!("{MINIMAL}\n[limits]\nrcpt_probe_window_secs = 86400\n");
+    assert!(Config::from_toml(&ok).is_ok());
+}
+
+#[test]
+fn limits_02_rejects_bad_spool_limit() {
+    for value in ["0", "65537"] {
+        let text = format!("{MINIMAL}\n[limits]\nmax_spool_mib = {value}\n");
+        let err = Config::from_toml(&text).unwrap_err().to_string();
+        assert!(err.contains("limits.max_spool_mib"), "{value}: {err}");
+    }
+    let ok = format!("{MINIMAL}\n[limits]\nmax_spool_mib = 65536\n");
+    assert!(Config::from_toml(&ok).is_ok());
+}
+
+// ---- 部署模板与 0.2 安全收口配置保持一致（安全审计 M-2/M-3/M-8）----
+
+fn deploy_config(tag: &str) -> String {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../deploy")
+        .join(tag);
+    std::fs::read_to_string(&path)
+        .unwrap_or_else(|err| panic!("读取 {} 失败: {err}", path.display()))
+}
+
+#[test]
+fn deploy_config_templates_carry_02_security_limits() {
+    for (tag, defaults) in [
+        (
+            "config.example.toml",
+            [
+                ("max_connections_per_ip", "64"),
+                ("rcpt_probe_threshold", "10"),
+                ("rcpt_probe_window_secs", "300"),
+                ("max_spool_mib", "2048"),
+            ],
+        ),
+        (
+            "production/config.toml",
+            [
+                ("max_connections_per_ip", "64"),
+                ("rcpt_probe_threshold", "10"),
+                ("rcpt_probe_window_secs", "300"),
+                ("max_spool_mib", "2048"),
+            ],
+        ),
+    ] {
+        let text = deploy_config(tag);
+        for (key, value) in defaults {
+            let expected = format!("{key} = {value}");
+            assert!(
+                text.lines()
+                    .any(|line| line.trim_start().starts_with(&expected)),
+                "deploy/{tag} 必须显式包含 `{expected}`（与默认值一致，避免模板漂移）"
+            );
+        }
+    }
+}
+
+#[test]
+fn deploy_example_config_parses_with_02_security_defaults() {
+    let text = deploy_config("config.example.toml");
+    let cfg = Config::from_toml(&text).expect("deploy/config.example.toml 必须能通过加载校验");
+    assert_eq!(cfg.limits.max_connections_per_ip, 64);
+    assert_eq!(cfg.limits.rcpt_probe_threshold, 10);
+    assert_eq!(cfg.limits.rcpt_probe_window_secs, 300);
+    assert_eq!(cfg.limits.max_spool_mib, 2048);
+    assert!(cfg.limits.max_connections_per_ip <= cfg.limits.max_connections);
+}

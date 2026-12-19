@@ -3,6 +3,100 @@
 本文件记录用户可见的变更。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.2.0] — 2026-12-19
+
+安全收口 + 部署/运维开箱 + 文档可信度。审计剩余 6 个中危全部修复，新增 Docker、aarch64
+发布包、备份脚本、监控告警与审计报告刷新。
+
+### 安全
+
+- **993 隐式 TLS 标记（审计 M-1）**：IMAPS 会话建立即标记 `tls_active=true`，不再宣告
+  `STARTTLS`，收到 `STARTTLS` 回 `BAD`、不再接受二层 TLS；`AUTH=PLAIN` 能力正常；
+  143 明文会话仍可升级；POP3S 行为核对并补测试。
+- **per-IP 连接上限（审计 M-2）**：新增 `[limits] max_connections_per_ip`（默认 64，
+  范围 `1..=max_connections`），SMTP/IMAP/POP3 各监听器独立计数；超限时 SMTP 回
+  `421 4.7.0`、IMAP `* BYE`、POP3 `-ERR`，993/995 在握手前关闭；连接结束/失败/panic
+  由 RAII 释放；其它 IP 不受影响。
+- **RCPT 枚举缓解（审计 M-3）**：新增 `[limits] rcpt_probe_threshold`（默认 10）与
+  `rcpt_probe_window_secs`（默认 300）；同 IP 窗口内未知本地收件人达到阈值后，窗口剩余
+  时间该 IP 的 RCPT 统一回 `450 4.7.1`，窗口滚动自动恢复；阈值内语义不变；输出
+  `event=rcpt_probe` 日志。慢速/分布式探测仍可区分账号，属已知残留风险。
+- **spool 磁盘上限（审计 M-8/B-7）**：新增 `[limits] max_spool_mib`（默认 2048，范围
+  `1..=65536`）；入站 DATA 逐块记账、RCPT 预检、入队前复核、出站队列与过滤器转发副本
+  共用预算；超限回 `452 4.3.1` 临时失败；队列释放后自动恢复。
+- **认证提交 `From` 校验（审计 M-9）**：认证会话提交时，若头 `From` 的域是本地平台域
+  （`server.domains` + 账号 active BYOD 域），该地址必须属于当前账号（主地址/多域地址、
+  `allows_sender`、别名、附加登录名、active BYOD），否则 `550 5.7.1`；畸形/缺失/重复
+  `From` 回 `550 5.6.0`；外部域 `From` 不拦截；未认证 25 入站行为不变。
+- **systemd 沙箱收紧（审计 M-12）**：新增 `ProtectKernelLogs`、`RestrictRealtime`、
+  `RemoveIPC`、`ProtectProc=invisible`、`ProcSubset=pid`、`SystemCallFilter=~@privileged
+  @resources`、`SystemCallErrorNumber=EPERM`；`systemd-analyze security` 评分 2.1 → 1.4；
+  `PrivateUsers` 因低端口绑定实测不可用而刻意不启用（文档写明理由）。单元
+  `Documentation=` 改为文档站 URL（L-13）。
+
+### 部署与运维
+
+- **Docker 镜像 + compose**：多阶段 `Dockerfile`（运行时 128MB、非 root、tini、
+  `CAP_NET_BIND_SERVICE`、`/api/health` 健康检查）；`docker-compose.yml` 含 rustmail +
+  nginx 面板 sidecar（443，内部 8443 不直出）；`docker/entrypoint.sh` 提供 `init` 首次
+  初始化（配置、自签/导入证书、每域 DKIM、管理员、DNS 清单），随机密码只打印一次或写入
+  `0600` 文件；`.github/workflows/docker.yml` 推送 `ghcr.io/awin-g/rustmail`
+  （amd64 + arm64）；新增 [Docker 部署](docs/deployment/docker.md)。
+- **aarch64 支持**：`deploy/build-for-prod.sh --arch aarch64`（zig 交叉编译到
+  glibc 2.31 目标，最高符号 `GLIBC_2.30`）；发布流水线改为 x86_64 + aarch64 matrix，
+  产物为 `rustmail-<ver>-<arch>-linux-gnu.tar.gz` 并合并 `SHA256SUMS`；`install.sh`
+  按 `uname -m` 自动选包；qemu 下验证 `--version`/`--check-config`/`user add`。
+- **备份与恢复**：`deploy/backup.sh`（SQLite 在线 `.backup` + `integrity_check`、校验、
+  轮转、`--verify`、`--restore` 带失败回滚保留旧目录、`--dry-run`、`--include-spool`）+
+  `rustmail-backup.service` / `.timer`（每日 03:30）；文档补充脚本用法、异机恢复与加密建议。
+- **监控与告警**：`deploy/monitoring/` 提供 26 条 Prometheus 告警规则（覆盖实例存活、
+  内存水位、连接数、队列、投递成功率/延迟、面板认证限速、磁盘、TLS 证书）、21 面板
+  Grafana 仪表盘与部署说明；`deploy/check-mail-ports.sh` 巡检 25/465/587/993/995 的
+  监听、TLS 握手与证书剩余天数。
+- **依赖与 CI**：cargo 小版本组升级（serde/tokio/rustls 0.23.49/rcgen/psl/regex）并适配
+  rustls 弃用的 `builder()`（改用 `builder_with_provider(aws-lc-rs)` +
+  `with_safe_default_protocol_versions()`，TLS 策略与校验语义不变）；`sha2` 0.10.9 → 0.11.3；
+  GitHub Actions 升级（checkout@v7、setup-node@v7、setup-python@v7、
+  upload-pages-artifact@v5、deploy-pages@v5），保留 `dtolnay/rust-toolchain@1.100.0`
+  作为 MSRV 门槛；Dependabot 忽略该工具链的自动升级；前端 svelte 5.61.0 / vite 8.4.3 /
+  vite-plugin-svelte 7.3.3。
+
+### 文档与可信度
+
+- **安全审计报告重写**：`docs/operations/security-audit.md` 改为「当前状态（0.2.0）+
+  2026-12-02 历史快照」；此前已修的 H-5、A-1…A-6、B-1/B-2/B-8、C-1、D-1 更正为已修复；
+  仍存在的运维/策略项与低危项如实列出；M-1/M-2/M-3/M-8/M-9/M-12 标为 0.2.0 修复。
+- **`SECURITY.md`**：移除示例邮箱占位；主渠道改为 GitHub Security Advisories（私密
+  漏洞报告）；支持版本与响应时限保留。
+- **英文 README**（`README.en.md`）与中文 README 语言切换；新增
+  [与其他邮件服务器对比](docs/getting-started/comparison.md) 与
+  [路线图](ROADMAP.md)；新增 Docker / 备份 / 监控入口；README 徽章更新为 2,030 测试、
+  linux x86_64 | aarch64。
+- **新增/更新文档**：Docker 部署、备份恢复、可观测性告警、aarch64 交叉构建、
+  一键安装（架构自动选包）、配置参考（4 个新 `[limits]` 字段）、协议文档
+  （993 能力、RCPT 探测限速、From 校验、spool 上限）、安全架构说明。
+
+### 修复
+
+- `locks_after_five_failures_in_window` 与 `stale_password` 的锁定时长断言改为用最后一次
+  尝试前后的时间戳夹逼，慢机器/CI 上不再因 20 次失败耗时 >2s 误报。
+- `deploy/install.sh` 内嵌的 systemd 单元模板与 `deploy/rustmail.service` 同步
+  （新的沙箱硬化项）。
+
+### 升级说明
+
+- **新增配置字段均有默认值**，旧配置可直接被 0.2.0 读取；建议把新字段显式写入
+  `config.toml`（见 [配置参考](docs/deployment/configuration.md) §5）。
+- **行为变化**：993 上发送 `STARTTLS` 现在返回 `BAD`（客户端不应在隐式 TLS 端口发
+  STARTTLS）；认证提交的本域 `From` 必须属于当前账号；同一 IP 窗口内 >10 个未知收件人
+  会触发 5 分钟 `450 4.7.1`；spool 默认上限 2 GiB（大流量场景可上调 `max_spool_mib`）；
+  每 IP 每监听器默认最多 64 连接（可调 `max_connections_per_ip`）。
+- **systemd 单元更新**：建议同步新的 `deploy/rustmail.service` 并 `daemon-reload`；
+  旧单元仍可运行，但不会带新的沙箱项。
+- 数据格式、邮箱布局、`rustmail.db` / `admin.db` schema 无破坏性变更；升级/回滚步骤见
+  [升级教程](docs/tutorials/upgrade.md)。
+- aarch64 首次提供官方发布包；`install.sh` 会自动选择架构。
+
 ## [0.1.2] — 2026-12-18
 
 部署体验与文档站更新。

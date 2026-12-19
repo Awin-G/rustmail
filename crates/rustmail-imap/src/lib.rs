@@ -48,6 +48,8 @@ pub use error::{ErrorClass, ParseError};
 pub use limits::Limits;
 pub use parser::{CommandParser, Frame, Framing, FramingEvent, ParserConfig, parse_command};
 pub use response::{BadReason, FatalReason, ImapError, NoReason};
-pub use serve::{ConnectionContext, Server, serve_connection};
+pub use serve::{
+    ConnectionContext, PerIpLimiter, PerIpPermit, Server, serve_connection, serve_secure_connection,
+};
 pub use session::{EventBus, MailboxEvent, MailboxEventKind, ServerConfig, Session, Shutdown};
 pub use transport::PlainStream;

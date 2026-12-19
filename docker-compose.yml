@@ -1,0 +1,146 @@
+# rustmail 官方 docker-compose 部署（邮件端口 + 面板反代 + 持久化卷）
+#
+# 快速开始（在仓库根目录）：
+#   cp docker/env.example .env      # 至少改 RUSTMAIL_DOMAIN
+#   docker compose run --rm rustmail init   # 首次初始化：配置 + 自签证书 + DKIM + 管理员，打印 DNS 清单
+#   docker compose up -d            # 启动；等 rustmail healthy 后 panel 自动启动
+#
+# 也可以跳过显式 init：设置 RUSTMAIL_DOMAIN 后直接 `docker compose up -d`，
+# 入口脚本会自动初始化（随机管理员密码写入数据卷 0600 文件，不打印到日志）。
+#
+# 架构说明（为什么有两个服务）：
+#   - rustmail：单进程邮件服务器，监听 25/465/587/993/995（TLS 在进程内终结）；
+#     管理 API 按安全设计只绑定容器内回环 127.0.0.1:8443（配置校验强制，不可对公网）。
+#   - panel：官方 nginx 镜像，通过 `network_mode: service:rustmail` 与 rustmail 共享
+#     network namespace，监听 443/TLS 并反代 127.0.0.1:8443，是面板唯一对外入口。
+#     443 端口发布在 rustmail 服务上（共享 netns 的端口只能由目标服务发布）。
+#     Web 面板必须经 TLS/反代访问，不要试图把 8443 直接映射到宿主机。
+#
+# 镜像：默认从 GHCR 拉取 `ghcr.io/awin-g/rustmail:latest`；本地源码存在时 `up` 在拉取失败后
+# 会自动 `build: .`。固定版本用 `.env` 里 RUSTMAIL_IMAGE_TAG=0.2.0（或 `RUSTMAIL_IMAGE=rustmail
+# RUSTMAIL_IMAGE_TAG=local` 使用本地构建的镜像）。完整说明见 docs/deployment/docker.md。
+
+name: rustmail
+
+x-rustmail-env: &rustmail-env
+  # ---- 首次初始化（配置缺失时由 entrypoint 使用；已有配置时忽略）----
+  RUSTMAIL_DOMAIN: ${RUSTMAIL_DOMAIN:-}
+  RUSTMAIL_HOSTNAME: ${RUSTMAIL_HOSTNAME:-}
+  RUSTMAIL_EXTRA_DOMAINS: ${RUSTMAIL_EXTRA_DOMAINS:-}
+  RUSTMAIL_TLS: ${RUSTMAIL_TLS:-selfsigned}
+  RUSTMAIL_TLS_CERT: ${RUSTMAIL_TLS_CERT:-}
+  RUSTMAIL_TLS_KEY: ${RUSTMAIL_TLS_KEY:-}
+  RUSTMAIL_TLS_DAYS: ${RUSTMAIL_TLS_DAYS:-365}
+  RUSTMAIL_ADMIN_USER: ${RUSTMAIL_ADMIN_USER:-admin}
+  RUSTMAIL_ADMIN_PASSWORD: ${RUSTMAIL_ADMIN_PASSWORD:-}
+  RUSTMAIL_ADMIN_PASSWORD_FILE: ${RUSTMAIL_ADMIN_PASSWORD_FILE:-}
+  RUSTMAIL_DKIM_SELECTOR: ${RUSTMAIL_DKIM_SELECTOR:-default}
+  RUSTMAIL_PUBLIC_IP: ${RUSTMAIL_PUBLIC_IP:-}
+  # ---- 运行时 ----
+  RUSTMAIL_LOG: ${RUSTMAIL_LOG:-info}
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  rustmail:
+    image: ${RUSTMAIL_IMAGE:-ghcr.io/awin-g/rustmail}:${RUSTMAIL_IMAGE_TAG:-latest}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        RUSTMAIL_VERSION: ${RUSTMAIL_VERSION:-dev}
+    restart: unless-stopped
+    stop_grace_period: 30s
+    logging: *default-logging
+
+    # 非 root（uid/gid 999）绑定 25/465/587/993/995 的方式：
+    #   1) sysctl 把容器 netns 的非特权端口起点设为 0 —— 这是 compose 下实际生效的机制；
+    #   2) 镜像二进制带 CAP_NET_BIND_SERVICE 文件能力（setcap），供不设 sysctl 的
+    #      `docker run --cap-add NET_BIND_SERVICE` 场景使用。
+    # 注意：二进制带文件能力时，bounding set 里必须保留 NET_BIND_SERVICE，否则 execve 直接
+    # EPERM（实测 cap_drop: ALL 而不 cap_add 会让服务起不来）；因此这里 cap_drop ALL 后再
+    # cap_add NET_BIND_SERVICE，只保留这一项能力。`no-new-privileges` 下文件能力不生效，
+    # 低端口由 sysctl 放行；Docker 的 `--cap-add` 本身不会把有效能力给到非 root 进程。
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: "0"
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+
+    ports:
+      # 邮件端口：TLS 在 rustmail 进程内终结
+      - "25:25"     # SMTP（入站 MX，明文 + STARTTLS）
+      - "465:465"   # SMTPS / submissions（隐式 TLS）
+      - "587:587"   # SMTP submission（STARTTLS）
+      - "993:993"   # IMAPS（隐式 TLS）
+      - "995:995"   # POP3S（隐式 TLS）
+      # 面板：由 panel（nginx）在同一 netns 内监听 443/TLS；不是 rustmail 自己监听
+      - "443:443"
+      # 可选：需要 http→https 跳转/ACME HTTP-01 时，给 panel 增加 80 监听后取消下面注释
+      # - "80:80"
+
+    volumes:
+      # 配置、TLS 证书、DKIM 私钥（init 生成；勿手工改属主）
+      - rustmail-config:/etc/rustmail
+      # SQLite 用户库/管理库、spill、MTA-STS 策略
+      - rustmail-data:/var/lib/rustmail
+      # 出站队列（deferred/active/failed）
+      - rustmail-spool:/var/spool/rustmail
+      # Maildir 根（每用户一个目录）
+      - rustmail-mail:/var/mail
+      # 已有证书放宿主机 ./docker/certs/{fullchain.pem,privkey.pem}，RUSTMAIL_TLS=existing 时 init 导入
+      - ./docker/certs:/run/rustmail-certs:ro
+
+    environment: *rustmail-env
+
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8443/api/health >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+
+    # 资源兜底：应用层 [memory] hard_limit_mib=140，systemd 参考值 MemoryMax=200M；给容器留一点余量
+    mem_limit: 256m
+    pids_limit: 4096
+
+  panel:
+    image: nginx:1.29-alpine
+    restart: unless-stopped
+    logging: *default-logging
+    # 与 rustmail 共享 network namespace：可访问容器内回环 127.0.0.1:8443；
+    # 443 的端口发布写在 rustmail 服务上（见上）。
+    network_mode: "service:rustmail"
+    depends_on:
+      rustmail:
+        condition: service_healthy
+    volumes:
+      - ./docker/nginx-panel.conf:/etc/nginx/conf.d/default.conf:ro
+      # 读取同一张邮件证书 + MTA-STS 策略文件（只读）
+      - rustmail-config:/etc/rustmail:ro
+      - rustmail-data:/var/lib/rustmail:ro
+    healthcheck:
+      # 经 nginx → rustmail 管理 API 探活；自签证书用 --no-check-certificate
+      test: ["CMD-SHELL", "wget -q --no-check-certificate -O /dev/null https://127.0.0.1/api/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+
+volumes:
+  # 显式命名，便于备份/恢复与升级文档给出确定路径（不随 compose 项目名变化）
+  rustmail-config:
+    name: rustmail-config
+  rustmail-data:
+    name: rustmail-data
+  rustmail-spool:
+    name: rustmail-spool
+  rustmail-mail:
+    name: rustmail-mail

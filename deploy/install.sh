@@ -2,13 +2,13 @@
 # ---------------------------------------------------------------------------
 # rustmail 交互式一键安装脚本
 #
-# 目标：在一台干净的 Linux（Ubuntu 22.04 / Debian 12 为主）上，用交互式问答
+# 目标：在一台干净的 Linux（Ubuntu 22.04 / Debian 12 为主，x86_64 / aarch64）上，用交互式问答
 #       完成「系统检查 → 域名 → 证书 → 管理员 → 目录 → 二进制 → 配置 →
 #       DKIM → systemd/nginx → 启动自检 → DNS 清单」全流程。
 #
 # 用法：
 #   sudo bash deploy/install.sh                    # 全交互
-#   curl -fsSL <raw>/deploy/install.sh | sudo bash  # 自举安装（自动下载发布包）
+#   curl -fsSL <raw>/deploy/install.sh | sudo bash  # 自举安装（按本机架构自动下载发布包）
 #   sudo bash deploy/install.sh --help             # 全部参数
 #
 # 设计约束（见 docs/deployment/one-click.md）：
@@ -609,7 +609,7 @@ valid_release_version() {
     if [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
         return 0
     fi
-    warn "版本号形如 0.1.2（不带 v 前缀）"
+    warn "版本号形如 0.2.0（不带 v 前缀）"
     return 1
 }
 
@@ -649,6 +649,16 @@ service_user_exists() {
 
 detect_arch() {
     uname -m
+}
+
+# 把 uname -m 映射为发布包里的架构名（x86_64 / aarch64）；不支持的架构返回非 0。
+# 发布包命名：rustmail-<版本>-<arch>-linux-gnu.tar.gz，x86_64 保持 0.1.2 起的旧命名。
+release_arch() {
+    case "$(detect_arch)" in
+        x86_64 | amd64) printf 'x86_64' ;;
+        aarch64 | arm64) printf 'aarch64' ;;
+        *) return 1 ;;
+    esac
 }
 
 detect_os() {
@@ -1159,7 +1169,7 @@ RUSTMAIL_EOF
             cat <<'RUSTMAIL_EOF'
 [Unit]
 Description=rustmail — Rust 邮件服务器（SMTP/IMAP/POP3 + 管理 API）
-Documentation=file:///opt/rustmail/docs/architecture/overview.md
+Documentation=https://awin-g.github.io/rustmail/
 After=network-online.target
 Wants=network-online.target
 
@@ -1181,6 +1191,7 @@ RestartSec=3
 TimeoutStopSec=30
 
 # ---- 安全硬化（docs/architecture/security.md §1）----
+# 文件系统/设备：/tmp 与 /dev 私有；根文件系统只读，仅运行必需目录可写。
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectSystem=strict
@@ -1188,23 +1199,55 @@ ProtectHome=yes
 ReadWritePaths=/var/mail /var/spool/rustmail /var/lib/rustmail /etc/rustmail
 # 日志目录由 systemd 创建（不存在时 ReadWritePaths 会导致 226/NAMESPACE）
 LogsDirectory=rustmail
+# 内核接口：/proc/sys、/sys 等只读；禁止加载模块；cgroup 只读；禁止写系统时钟/主机名；
+# 内核日志环（/dev/kmsg、/proc/kmsg）不可读写并去掉 CAP_SYSLOG——服务只写 journal，不读内核日志。
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
 ProtectClock=yes
 ProtectHostname=yes
+ProtectKernelLogs=yes
+# 调度与 IPC：拒绝 SCHED_FIFO/RR/DEADLINE 实时策略（tokio 只用普通调度）；
+# 服务停止时清理该用户的 SysV/POSIX IPC 对象（rustmail 是专用用户，不与其它单元共享）。
+# 服务不使用 SysV sem/shm/msg；SQLite 用 fcntl 文件锁 + WAL，tokio 用 futex/epoll，均不依赖 SysV IPC。
+RestrictRealtime=yes
+RemoveIPC=yes
+# /proc 可见性：invisible 隐藏其它用户的进程，本服务自己的 /proc/self 仍可读；
+# ProcSubset=pid 只保留进程相关条目（/proc/<pid>、/proc/self、/proc/thread-self、/proc/self/status 等），
+# /proc/meminfo、/proc/cpuinfo、/proc/sys 等非进程条目隐藏。
+# 核对：应用只用过 /proc/self/status 的 VmRSS（crates/rustmail-admin/src/stats.rs）；内存上限走应用软/硬限制 + cgroup，
+# 不依赖 /proc/meminfo。aws-lc 在 x86_64 用 cpuid、aarch64 用 getauxval（/proc/self/auxv 仅旧 libc 的进程条目回退），不受影响。
+ProtectProc=invisible
+ProcSubset=pid
+# 刻意不启用 PrivateUsers=yes：服务在宿主机网络命名空间绑定 25/587/465/993/995 等特权端口，
+# 低端口绑定检查的是“网络命名空间所属 user namespace”的 CAP_NET_BIND_SERVICE。开启 PrivateUsers 后进程进入子 user namespace，
+# 即使 AmbientCapabilities 让 CapEff 里仍有 CAP_NET_BIND_SERVICE，也拿不到初始 user namespace 的能力，bind(<1024) 会 EACCES。
+# 本机 systemd 262 实测：User=nobody + PrivateUsers=yes + AmbientCapabilities=CAP_NET_BIND_SERVICE + CapabilityBoundingSet=CAP_NET_BIND_SERVICE 时
+# CapEff=0x400（bit10=CAP_NET_BIND_SERVICE）仍 bind 127.0.0.1:1023 失败；去掉 PrivateUsers 后同一配置绑定成功。
+# 要配合低端口只能同时 PrivateNetwork=yes 并自建端口转发（会改变入站模型），或调低 ip_unprivileged_port_start（削弱系统基线），故不采用。
+# 残余风险：服务与其它用户共享 user namespace（systemd-analyze security 的 PrivateUsers 项 0.2）；若未来改成高端口或加端口转发可再评估。
+# 网络/身份/系统调用：只允许 IPv4/IPv6/本机 UNIX socket（DNS 的 UDP/TCP 与出站 SMTP 都在 AF_INET/AF_INET6）；
+# 禁止创建任何 namespace、禁止写 SUID/SGID、禁止改 personality、禁止 W+X 映射。
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 RestrictNamespaces=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
+# seccomp 白名单只放行 @system-service；额外拒绝 @privileged（chown/setuid/capset/setgroups/...）与
+# @resources（setrlimit/sched_setaffinity/sched_setscheduler/nice/ioprio_set/...）。
+# 服务不 chown、不切身份、不 spawn 子进程、不用 setrlimit（内存上限由应用层软/硬限制 + MemoryMax 实现）。
+# 本机用同等配置临时单元实测：线程、低端口绑定+回环、UDP/DNS、SQLite WAL+flock、/tmp 写入均通过；AF_PACKET/AF_NETLINK 被拒。
 SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+# systemd.exec(5) 推荐的基础模板：被 seccomp 拦下的调用返回 EPERM 而非 SIGSYS 立即杀进程，
+# 避免库的探测性调用意外崩服务；真正的危险调用仍然失败。若希望 fail-closed 可删除本行。
+SystemCallErrorNumber=EPERM
 SystemCallArchitectures=native
 UMask=0077
 LimitNOFILE=65536
 
 # ---- 资源上限（内存红线兜底）----
-# 150MB 是 D3 硬上限；这里给 200MB 的 cgroup 上限作为最后防线（OOM 前先由应用层软限制降载）
+# 这里给 200MB 的 cgroup 上限作为最后防线（OOM 前先由应用层软限制降载）
 MemoryMax=200M
 TasksMax=4096
 
@@ -1759,20 +1802,19 @@ step1_environment() {
     # 架构
     local arch
     arch=$(detect_arch)
-    if [[ "$arch" == "x86_64" ]]; then
-        ok "架构：${arch}（官方发布包支持）"
-    elif [[ "$arch" == "aarch64" || "$arch" == "arm64" ]]; then
-        warn "架构：${arch}——官方发布包目前只有 x86_64"
-        if [[ -n "$LOCAL_BINARY" ]]; then
-            info "你传了 --binary，将使用本地 aarch64 二进制"
-        elif [[ "$DRY_RUN" -eq 1 ]]; then
-            info "[dry-run] 实际安装需要 --binary 指定本地编译的 aarch64 二进制"
-        else
-            die "aarch64 需要自行编译：cargo build --release -p rustmail，然后重跑并加 --binary target/release/rustmail" 2
-        fi
-    else
-        warn "未验证的架构：${arch}；若已有本地二进制请用 --binary 指定"
-    fi
+    case "$arch" in
+        x86_64 | amd64 | aarch64 | arm64)
+            ok "架构：${arch}（官方发布包支持 x86_64 / aarch64）"
+            ;;
+        *)
+            warn "未验证的架构：${arch}；官方发布包只提供 x86_64 与 aarch64"
+            if [[ -n "$LOCAL_BINARY" ]]; then
+                info "你传了 --binary，将使用本地 ${arch} 二进制"
+            else
+                info "其他架构需要自行编译后用 --binary 指定产物（交叉构建见 docs/deployment/build.md）"
+            fi
+            ;;
+    esac
 
     # 磁盘 / 内存
     local mem_mib disk_mib
@@ -2315,7 +2357,7 @@ verify_sha256() {
 step6_download() {
     step_header 6 "下载并安装二进制"
     step_explain \
-        "从 GitHub Release 下载官方便携二进制（含内嵌前端），校验 SHA256 后安装到 ${BIN_PATH}；也可以指定本地文件。" \
+        "从 GitHub Release 下载官方二进制（含内嵌前端；按本机架构自动选择 x86_64 或 aarch64 发布包），校验 SHA256 后安装到 ${BIN_PATH}；也可以指定本地文件。" \
         "服务器上不需要 Rust 工具链；发布包同时提供 deploy 模板（配置/单元/nginx），后面两步会用到。" \
         "会写入 ${BIN_PATH}（已存在则先备份）；--dry-run 只打印下载地址。" \
         "默认下载最新发布版；可用 --release 指定版本、--binary 用本地文件、--release-base 换镜像源。" \
@@ -2351,11 +2393,12 @@ step6_download() {
         return 0
     fi
 
-    local arch
+    local arch rel_arch
     arch=$(detect_arch)
-    if [[ "$arch" != "x86_64" ]]; then
-        die "当前架构 ${arch} 没有官方发布包；请先 cargo build --release -p rustmail，再用 --binary 指定产物" 2
+    if ! rel_arch=$(release_arch); then
+        die "当前架构 ${arch} 没有官方发布包（官方仅提供 x86_64 与 aarch64）；请先 cargo build --release -p rustmail（或交叉编译），再用 --binary 指定产物" 2
     fi
+    info "架构：${arch} → 发布包 ${rel_arch}-linux-gnu"
 
     local version=$RELEASE_VERSION
     if [[ -z "$version" ]]; then
@@ -2364,13 +2407,13 @@ step6_download() {
         else
             info "查询最新发布版本……"
             if ! version=$(resolve_latest_version); then
-                die "无法从 ${RELEASE_BASE}/latest 解析最新版本；请用 --release <版本> 指定（如 --release 0.1.2）"
+                die "无法从 ${RELEASE_BASE}/latest 解析最新版本；请用 --release <版本> 指定（如 --release 0.2.0）"
             fi
         fi
     fi
-    local tarball="rustmail-${version}-x86_64-linux-gnu.tar.gz"
+    local tarball="rustmail-${version}-${rel_arch}-linux-gnu.tar.gz"
     local base_url="${RELEASE_BASE}/download/v${version}"
-    ok "发布版本：${version}"
+    ok "发布版本：${version}（${rel_arch}-linux-gnu）"
 
     if [[ "$DRY_RUN" -eq 1 ]]; then
         hint "[dry-run] 下载 ${base_url}/${tarball}"
@@ -2407,7 +2450,7 @@ step6_download() {
     if ! tar -xzf "${dl_dir}/${tarball}" -C "${TMP_WORK_DIR}/extract"; then
         die "解压失败：${tarball}"
     fi
-    RELEASE_DIR="${TMP_WORK_DIR}/extract/rustmail-${version}-x86_64-linux-gnu"
+    RELEASE_DIR="${TMP_WORK_DIR}/extract/rustmail-${version}-${rel_arch}-linux-gnu"
     if [[ ! -f "${RELEASE_DIR}/bin/rustmail" ]]; then
         die "发布包结构异常：找不到 ${RELEASE_DIR}/bin/rustmail"
     fi
@@ -3511,10 +3554,15 @@ rustmail 一键安装脚本 v${SCRIPT_VERSION}
   Step 3/9 TLS 证书       acme.sh（DNS-01/HTTP-01）、已有证书、自签
   Step 4/9 管理员账号     用户名、密码（两次输入或随机生成）
   Step 5/9 安装位置       目录、系统用户、内存软硬上限
-  Step 6/9 下载二进制     GitHub Release + SHA256 校验，或 --binary 本地文件
+  Step 6/9 下载二进制     按架构从 GitHub Release 选包 + SHA256 校验，或 --binary 本地文件
   Step 7/9 生成配置       基于 deploy/config.example.toml 逐项写入
   Step 8/9 DKIM 密钥      每域 RSA-2048，打印 selector 与 DNS 公钥
   Step 9/9 启动与收尾     systemd、--check-config、启动自检、nginx（可选）、DNS 清单
+
+支持架构:
+  x86_64（amd64）与 aarch64（arm64）：Step 6 按 uname -m 自动下载对应架构的发布包
+  （rustmail-<版本>-x86_64-linux-gnu.tar.gz / rustmail-<版本>-aarch64-linux-gnu.tar.gz）
+  其他架构没有官方发布包：请自行编译（或交叉编译）后用 --binary 指定产物
 
 主要参数:
   --domain <域>            主邮件域（如 example.com）
@@ -3536,9 +3584,9 @@ rustmail 一键安装脚本 v${SCRIPT_VERSION}
   --nginx / --no-nginx     强制安装/跳过 nginx 面板反代
   --public-ip <IPv4>       公网 IPv4（默认自动探测；DNS 清单用）
   --ipv6 <IPv6>            公网 IPv6（可选；DNS 清单用）
-  --binary <文件>          使用本地二进制，不下载发布包
-  --release <版本>         指定发布版本（如 0.1.2；默认最新）
-  --release-base <URL>     发布包下载前缀（镜像或自建 Gitea）
+  --binary <文件>          使用本地二进制（任意架构，需与当前机器匹配），不下载发布包
+  --release <版本>         指定发布版本（如 0.2.0；默认最新；按当前架构自动选包）
+  --release-base <URL>     发布包下载前缀（镜像或自建 Gitea；需同时托管两种架构的包与 SHA256SUMS）
   --prefix <目录>           安装根目录前缀（测试用；不改系统服务，不需要 root）
   --skip-systemd           跳过 systemctl（测试用）
   --dry-run                只打印计划，不写文件、不改系统

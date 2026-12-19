@@ -291,6 +291,7 @@ Selected       : CHECK CLOSE EXPUNGE SEARCH FETCH STORE COPY UID
 
 - **MUST**：仅 Not Authenticated；已认证后调用 → `BAD`；成功后**必须**丢弃所有协商状态（`RFC 3501 §6.2.1`：客户端必须重新 `CAPABILITY`）。
 - **Rust 要点**：本实现只在 143/10993 启用（993 由 nginx 终结）。实现方式：回 `tag OK` → `flush` → 把 `TcpStream` 移交 `tokio-rustls` 的 `Acceptor` → 重置 session（含解析器缓冲，⚠️ 不得把明文缓冲带入 TLS）。
+- **隐式 TLS 端口（993）**（安全审计 M-1）：会话建连即 `tls_active=true`（`serve_secure_connection`），greeting/`CAPABILITY` **不宣告** `STARTTLS`，客户端发 `STARTTLS` 回 tagged `BAD`（不会启动二层 TLS）；能力串仍含 `AUTH=PLAIN`、不含 `LOGINDISABLED`，`LOGIN`/`AUTHENTICATE` 不被 `allow_plaintext_login=false` 拒绝。明文监听器（若部署 143/10993）仍按本节行为通告并升级，升级后同样不再宣告 `STARTTLS`。
 - **验收**：TLS 后 `CAPABILITY` 不含 `LOGINDISABLED`；TLS 前 `LOGIN` 被拒（若配置 `LOGINDISABLED`）。
 
 ### 7.5 `AUTHENTICATE`（§6.2.2）
@@ -746,6 +747,7 @@ S: a1 OK FETCH completed
 | 认证后单命令内联字面量累计 | **128 KiB** | 同上（超出转 spill，`APPEND` 之外一律 `NO [TOOBIG]` + 断开） | 同上 |
 | 单条命令字面量个数 | 64 | `BAD` | `MULTIAPPEND` 场景 |
 | 全服务器 spill 磁盘预算 | 512 MiB | `NO [TOOBIG]`（租约记账，文件删除后归还） | 防慢速连接长期占盘 |
+| 每来源 IP 并发连接 | `[limits] max_connections_per_ip`（默认 64，每监听器独立计数） | 明文监听器先写 `* BYE Too many connections from this IP` 再关闭；隐式 TLS 993 在握手前直接关闭 TCP；连接结束/握手失败/panic 立即释放计数 | 防单 IP 占满全局 `max_connections`（安全审计 M-2） |
 | `sequence set` 条目数 | 1024 | `BAD` | 防 CPU/内存放大 |
 | `LIST` 通配 pattern 长度 | 1 KiB | `BAD` | |
 | `SEARCH` 键数量 | 512 | `BAD` | |

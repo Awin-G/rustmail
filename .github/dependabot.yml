@@ -45,3 +45,7 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+    ignore:
+      # dtolnay/rust-toolchain 的 tag 就是工具链版本（@1.100.0），
+      # 不是 action 自身版本：自动升级会把 MSRV 门槛顶到尚不存在的 Rust 版本。
+      - dependency-name: "dtolnay/rust-toolchain"

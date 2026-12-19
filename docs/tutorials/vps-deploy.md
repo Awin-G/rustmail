@@ -3,7 +3,7 @@
 !!! abstract "适合谁 / 需要多久 / 前置条件"
     - **适合谁**：第一次自建邮件服务器、手上只有一台空 VPS 和一个域名的人。
     - **需要多久**：30–45 分钟操作，外加 DNS 生效时间（TTL 300–600 秒，最长按 1 小时算）。
-    - **前置条件**：Ubuntu 22.04 x86_64、1 vCPU / 1 GiB 内存起、固定公网 IPv4、
+    - **前置条件**：Ubuntu 22.04（x86_64 或 aarch64）、1 vCPU / 1 GiB 内存起、固定公网 IPv4、
       域名 DNS 控制权、**云厂商已放行 25 端口出站**（部分厂商默认封禁，需提交解封申请）。
     - **做完的判定**：外部信箱能发信进来、本域账号能发信出去，对面 `Authentication-Results`
       里 `spf=pass dkim=pass dmarc=pass`。
@@ -33,14 +33,19 @@ sudo hostnamectl set-hostname mail.example.com
 发布包是「二进制 + 配置示例 + systemd 单元 + nginx 模板」，服务器上不需要编译器。
 
 ```bash
-V=0.1.2
+V=0.2.0
+case "$(uname -m)" in
+  x86_64|amd64)  ARCH=x86_64 ;;
+  aarch64|arm64) ARCH=aarch64 ;;
+  *) echo "不支持的架构 $(uname -m)" >&2; exit 1 ;;
+esac
 cd /tmp
-curl -LO https://github.com/awin-g/rustmail/releases/download/v${V}/rustmail-${V}-x86_64-linux-gnu.tar.gz
+curl -LO https://github.com/awin-g/rustmail/releases/download/v${V}/rustmail-${V}-${ARCH}-linux-gnu.tar.gz
 curl -LO https://github.com/awin-g/rustmail/releases/download/v${V}/SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing
-tar xzf rustmail-${V}-x86_64-linux-gnu.tar.gz
-cd rustmail-${V}-x86_64-linux-gnu
-./bin/rustmail --version          # 期望 rustmail 0.1.2
+tar xzf rustmail-${V}-${ARCH}-linux-gnu.tar.gz
+cd rustmail-${V}-${ARCH}-linux-gnu
+./bin/rustmail --version          # 期望 rustmail 0.2.0
 ```
 
 ### 2.1 用户与目录
@@ -247,7 +252,7 @@ sudo ss -ltnp | grep -E ':(25|587|465|993|995|8443)\b'
 
 # 4) 健康检查（匿名）
 curl -s http://127.0.0.1:8443/api/health
-# {"status":"ok","version":"0.1.2","hostname":"mail.example.com","uptime_secs":3}
+# {"status":"ok","version":"0.2.0","hostname":"mail.example.com","uptime_secs":3}
 
 # 5) 证书真的用上了
 echo QUIT | openssl s_client -connect 127.0.0.1:993 -servername mail.example.com 2>/dev/null \

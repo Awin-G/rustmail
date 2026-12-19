@@ -46,7 +46,7 @@
 | 项 | 证据 |
 |---|---|
 | 静态检查 | `cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings` 全绿 |
-| 单元/集成测试 | `cargo test --workspace`：1,963 个测试通过 |
+| 单元/集成测试 | `cargo test --workspace`：2,030 个测试通过 |
 | 协议 E2E | 5 个邮件端口 + 面板 API，7/7 PASS |
 | 崩溃注入 | W8：`kill -9` 零丢信（4/4） |
 | 慢速攻击 | W9：300 条慢连接不影响正常投递 |
@@ -73,7 +73,7 @@
 ```bash
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace                 # 期望 1,963 全绿
+cargo test --workspace                 # 期望 2,030 全绿
 bash benches/idle-rss.sh               # 空载 RSS ≤ 50MB
 bash benches/crash_test.sh             # kill -9 零丢信（可选 --fsync-policy batched）
 bash benches/run_all.sh                # W1–W7 基准

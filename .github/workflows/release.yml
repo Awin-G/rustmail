@@ -14,22 +14,37 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  # 与本机验证版本一致；两架构都在 x86_64 runner 上经 zig cc 交叉编译（aarch64 不需要 arm runner）
+  ZIG_VERSION: "0.17.1"
 
 jobs:
-  release:
-    name: 构建并发布 x86_64-linux-gnu 产物
+  # 矩阵：x86_64 与 aarch64 各自构建、打包、上传；x86_64 job 额外跑测试门槛。
+  build:
+    name: 构建 ${{ matrix.arch }}-linux-gnu
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            rust_target: x86_64-unknown-linux-gnu
+            bin_dir: target/prod-glibc231
+          - arch: aarch64
+            rust_target: aarch64-unknown-linux-gnu
+            bin_dir: target/prod-glibc231-aarch64
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
-      - name: Rust toolchain
+      - name: Rust toolchain（含 ${{ matrix.rust_target }} 标准库）
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
 
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: release
+          shared-key: release-${{ matrix.arch }}
 
       - name: 构建内嵌前端
         uses: actions/setup-node@v7
@@ -45,30 +60,32 @@ jobs:
           npm run size
 
       - name: 测试门槛
+        # 测试只在宿主机架构（x86_64）运行；aarch64 产物是同一份源码的交叉编译。
+        if: matrix.arch == 'x86_64'
         run: cargo test --workspace --locked
 
       - name: 安装 zig（官方静态包，与本机验证版本一致）
         run: |
           set -euo pipefail
-          ZIG_VERSION=0.17.1
           curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz" \
             -o /tmp/zig.tar.xz
           mkdir -p "$HOME/.local/zig"
           tar -xJf /tmp/zig.tar.xz -C "$HOME/.local/zig" --strip-components=1
           echo "$HOME/.local/zig" >> "$GITHUB_PATH"
 
-      - name: 生产构建（zig + glibc 2.31）
-        env:
-          CARGO_TARGET_DIR: target/prod-glibc231
-        run: ./deploy/build-for-prod.sh
+      - name: 生产构建（zig + glibc 2.31，${{ matrix.arch }}）
+        run: ./deploy/build-for-prod.sh --arch ${{ matrix.arch }}
 
       - name: 组装发布包
+        env:
+          ARCH: ${{ matrix.arch }}
+          BIN_DIR: ${{ matrix.bin_dir }}
         run: |
           set -euo pipefail
           VERSION="${GITHUB_REF_NAME#v}"
-          NAME="rustmail-${VERSION}-x86_64-linux-gnu"
+          NAME="rustmail-${VERSION}-${ARCH}-linux-gnu"
           mkdir -p "$NAME/bin" "$NAME/deploy"
-          install -m 0755 target/prod-glibc231/release/rustmail "$NAME/bin/rustmail"
+          install -m 0755 "${BIN_DIR}/release/rustmail" "$NAME/bin/rustmail"
           install -m 0644 README.md LICENSE CHANGELOG.md "$NAME/"
           for f in deploy/config.example.toml deploy/rustmail.service deploy/nginx-web.conf; do
             [[ -f $f ]] && install -m 0644 "$f" "$NAME/deploy/"
@@ -83,8 +100,49 @@ jobs:
             done
           fi
           tar -czf "$NAME.tar.gz" "$NAME"
-          sha256sum "$NAME.tar.gz" > SHA256SUMS
+          # 每个架构各自产出校验文件，由 publish job 合并为发布用 SHA256SUMS
+          sha256sum "$NAME.tar.gz" > "SHA256SUMS-${ARCH}"
+          cat "SHA256SUMS-${ARCH}"
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist-${{ matrix.arch }}
+          path: |
+            rustmail-*.tar.gz
+            SHA256SUMS-*
+          if-no-files-found: error
+
+  # 汇总两个架构的校验和，二次校验后一次性发布 Release。
+  publish:
+    name: 汇总 SHA256SUMS 并发布 Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: 下载两个架构的构建产物
+        uses: actions/download-artifact@v8
+        with:
+          path: dist
+          pattern: dist-*
+          merge-multiple: true
+
+      - name: 汇总 SHA256SUMS 并校验
+        run: |
+          set -euo pipefail
+          cd dist
+          ls -lh
+          VERSION="${GITHUB_REF_NAME#v}"
+          for arch in x86_64 aarch64; do
+            f="rustmail-${VERSION}-${arch}-linux-gnu.tar.gz"
+            [[ -f "$f" ]] || { echo "缺少发布包：${f}" >&2; exit 1; }
+            [[ -f "SHA256SUMS-${arch}" ]] || { echo "缺少校验文件：SHA256SUMS-${arch}" >&2; exit 1; }
+          done
+          # 合并为发布用 SHA256SUMS（每行：<sha256>  <tarball>）
+          cat SHA256SUMS-x86_64 SHA256SUMS-aarch64 | sort -k2 > SHA256SUMS
+          echo "---- SHA256SUMS ----"
           cat SHA256SUMS
+          # 用合并后的文件再校验一遍，确保校验和与发布包一一对应
+          sha256sum -c SHA256SUMS
 
       - name: 发布 GitHub Release
         uses: softprops/action-gh-release@v2
@@ -92,5 +150,5 @@ jobs:
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |
-            rustmail-*.tar.gz
-            SHA256SUMS
+            dist/rustmail-*.tar.gz
+            dist/SHA256SUMS

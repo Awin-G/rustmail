@@ -42,3 +42,6 @@ rustmail 的设计目标只有一个：**在公网暴露的单进程里，把邮
 - [协议合规矩阵](../protocols/index.md)
 - [部署总览](../deployment/index.md)
 - [管理 API](../api/index.md)
+- [安全审计报告](../operations/security-audit.md) — 当前状态、修复记录与遗留风险
+- [和其他邮件服务器对比](../getting-started/comparison.md)
+- [路线图（GitHub）](https://github.com/awin-g/rustmail/blob/main/ROADMAP.md)

@@ -66,3 +66,62 @@ async fn starttls_in_authenticated_state_is_bad() {
         "{output:?}"
     );
 }
+
+#[tokio::test]
+async fn plaintext_login_disabled_rejects_plaintext_auth_and_requires_starttls() {
+    let server = TestServer::with_config(ServerConfig {
+        allow_plaintext_login: false,
+        ..ServerConfig::default()
+    })
+    .with_tls(Arc::new(NoopTlsUpgrader));
+    let mut client = server.connect().await;
+    assert!(
+        client.greeting.contains("LOGINDISABLED") && client.greeting.contains("STARTTLS"),
+        "禁止明文登录时问候必须带 LOGINDISABLED 与 STARTTLS: {}",
+        client.greeting
+    );
+    assert!(
+        !client.greeting.contains("AUTH=PLAIN"),
+        "禁止明文登录时不得宣告 AUTH=PLAIN: {}",
+        client.greeting
+    );
+
+    let before = client.command("a1", "CAPABILITY").await;
+    assert!(before.text().contains("LOGINDISABLED"), "{before:?}");
+    assert!(!before.text().contains("AUTH=PLAIN"), "{before:?}");
+    assert!(before.text().contains("STARTTLS"), "{before:?}");
+
+    // 明文阶段 LOGIN 与 AUTHENTICATE PLAIN 都必须被拒（NO，连接保持，不消耗失败计数）。
+    let login = client
+        .command("a2", &format!("LOGIN {USER} {PASSWORD}"))
+        .await;
+    login.assert_tagged("a2 NO");
+    assert!(
+        login
+            .tagged
+            .contains("LOGIN disabled on plaintext connection"),
+        "{login:?}"
+    );
+    let authenticate = client.command("a3", "AUTHENTICATE PLAIN").await;
+    authenticate.assert_tagged("a3 NO");
+    assert!(
+        authenticate
+            .tagged
+            .contains("authentication disabled on plaintext connection"),
+        "{authenticate:?}"
+    );
+
+    // STARTTLS 仍可升级；升级后切到 TLS 能力视图，AUTH=PLAIN 恢复、LOGIN 成功。
+    client
+        .command("a4", "STARTTLS")
+        .await
+        .assert_tagged("a4 OK");
+    let after = client.command("a5", "CAPABILITY").await;
+    assert!(!after.text().contains("LOGINDISABLED"), "{after:?}");
+    assert!(!after.text().contains("STARTTLS"), "{after:?}");
+    assert!(after.text().contains("AUTH=PLAIN"), "{after:?}");
+    client
+        .command("a6", &format!("LOGIN {USER} {PASSWORD}"))
+        .await
+        .assert_tagged("a6 OK");
+}

@@ -28,16 +28,23 @@ curl -s http://127.0.0.1:8443/metrics | grep -E 'rustmail_queue_(depth|deferred)
 
 ## 2. 准备二进制
 
-生产二进制必须用 `deploy/build-for-prod.sh` 产出（zig cc 交叉编译到 `x86_64-linux-gnu.2.31`），
-产物在 `target/prod-glibc231/release/rustmail`：
+生产二进制必须用 `deploy/build-for-prod.sh` 产出（zig cc 交叉编译到
+`<arch>-linux-gnu.2.31`）；`x86_64` 产物在 `target/prod-glibc231/release/rustmail`，
+`aarch64` 产物在 `target/prod-glibc231-aarch64/release/rustmail`：
 
 ```bash
-./deploy/build-for-prod.sh
+./deploy/build-for-prod.sh                  # 本机架构 x86_64
+./deploy/build-for-prod.sh --arch aarch64   # 交叉编译 arm64
 
-# 上线前必查：最高 GLIBC 符号版本不得超过目标机的 glibc
-objdump -T target/prod-glibc231/release/rustmail | grep -oP 'GLIBC_\d+\.\d+' | sort -Vu | tail -1
+# 上线前必查：ELF 架构正确、最高 GLIBC 符号版本不得超过目标机的 glibc
+file target/prod-glibc231/release/rustmail
+readelf -V target/prod-glibc231/release/rustmail 2>/dev/null \
+  | grep -oP 'GLIBC_\K[0-9]+\.[0-9]+' | sort -Vu | tail -1
 sha256sum target/prod-glibc231/release/rustmail
 ```
+
+也可以直接从 [GitHub Release](https://github.com/awin-g/rustmail/releases) 下载对应架构的
+`rustmail-X.Y.Z-<arch>-linux-gnu.tar.gz` 并用 `SHA256SUMS` 校验。
 
 直接在开发机上 `cargo build --release` 的产物会要求更新的 glibc，拷到老发行版上会以
 `version 'GLIBC_2.xx' not found` 启动失败——这类产物只能用于本地测试。

@@ -18,9 +18,12 @@
 //!   （见 [`crate::Session::with_shutdown`]），超过 `shutdown_grace` 才强杀；
 //! - **不阻塞**：accept 循环只做 socket 操作，投递/存储由 handler 内部 `spawn_blocking`。
 
+use std::collections::HashMap;
 use std::future::Future;
+use std::net::IpAddr;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -91,6 +94,10 @@ impl Shutdown {
 pub struct ServeLimits {
     /// 同时服务的连接数上限（对应 `limits.max_connections`）。
     pub max_connections: usize,
+    /// 每来源 IP 的同时连接数上限（对应 `limits.max_connections_per_ip`，安全审计 M-2）。
+    ///
+    /// 每个监听器独立计数；超限连接回 `421 4.7.0` 后干净关闭，不影响其它 IP。
+    pub max_connections_per_ip: usize,
     /// 关停后等待现有连接收尾的时间，超时强制 abort。
     pub shutdown_grace: Duration,
 }
@@ -99,7 +106,83 @@ impl Default for ServeLimits {
     fn default() -> Self {
         Self {
             max_connections: 2048,
+            max_connections_per_ip: 64,
             shutdown_grace: Duration::from_secs(30),
+        }
+    }
+}
+
+/// 每来源 IP 的同时连接计数（安全审计 M-2）。
+///
+/// 每个监听器一份；连接在 accept 后计数，连接 task 结束（正常/错误/panic/握手失败）
+/// 时由 [`PerIpPermit`] 的 `Drop` 释放。表项只在计数降为 0 时删除，因此表大小
+/// 不可能超过活跃连接数（`max_connections`）。
+#[derive(Debug)]
+pub struct PerIpLimiter {
+    limit: usize,
+    counts: Mutex<HashMap<IpAddr, usize>>,
+}
+
+impl PerIpLimiter {
+    pub fn new(limit: usize) -> Self {
+        Self {
+            limit: limit.max(1),
+            counts: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn limit(&self) -> usize {
+        self.limit
+    }
+
+    /// 尝试为 `ip` 取得一个连接名额；达到上限返回 `None`（不改变计数）。
+    pub fn try_acquire(self: &Arc<Self>, ip: IpAddr) -> Option<PerIpPermit> {
+        let mut counts = self
+            .counts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let current = counts.get(&ip).copied().unwrap_or(0);
+        if current >= self.limit {
+            return None;
+        }
+        counts.insert(ip, current + 1);
+        Some(PerIpPermit {
+            limiter: Arc::clone(self),
+            ip,
+        })
+    }
+
+    /// 当前该 IP 的活跃连接数（测试/诊断用）。
+    pub fn active_for(&self, ip: IpAddr) -> usize {
+        self.counts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&ip)
+            .copied()
+            .unwrap_or(0)
+    }
+}
+
+/// [`PerIpLimiter`] 的占位凭证：Drop 时归还该 IP 的连接名额。
+#[derive(Debug)]
+pub struct PerIpPermit {
+    limiter: Arc<PerIpLimiter>,
+    ip: IpAddr,
+}
+
+impl Drop for PerIpPermit {
+    fn drop(&mut self) {
+        let mut counts = self
+            .limiter
+            .counts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match counts.get_mut(&self.ip) {
+            Some(current) if *current > 1 => *current -= 1,
+            Some(_) => {
+                counts.remove(&self.ip);
+            }
+            None => {}
         }
     }
 }
@@ -109,6 +192,7 @@ impl Default for ServeLimits {
 pub struct ServeStats {
     accepted: AtomicU64,
     rejected_over_limit: AtomicU64,
+    rejected_per_ip: AtomicU64,
     completed: AtomicU64,
     failed: AtomicU64,
     panicked: AtomicU64,
@@ -122,6 +206,11 @@ impl ServeStats {
 
     pub fn rejected_over_limit(&self) -> u64 {
         self.rejected_over_limit.load(Ordering::Relaxed)
+    }
+
+    /// 因单 IP 连接数超限被 421 拒绝的连接数（安全审计 M-2）。
+    pub fn rejected_per_ip(&self) -> u64 {
+        self.rejected_per_ip.load(Ordering::Relaxed)
     }
 
     pub fn completed(&self) -> u64 {
@@ -144,6 +233,7 @@ impl ServeStats {
         ServeStatsSnapshot {
             accepted: self.accepted(),
             rejected_over_limit: self.rejected_over_limit(),
+            rejected_per_ip: self.rejected_per_ip(),
             completed: self.completed(),
             failed: self.failed(),
             panicked: self.panicked(),
@@ -157,6 +247,8 @@ impl ServeStats {
 pub struct ServeStatsSnapshot {
     pub accepted: u64,
     pub rejected_over_limit: u64,
+    /// 单 IP 连接数超限被拒绝的连接数（安全审计 M-2）。
+    pub rejected_per_ip: u64,
     pub completed: u64,
     pub failed: u64,
     pub panicked: u64,
@@ -221,6 +313,7 @@ where
 {
     let factory = Arc::new(factory);
     let permits = Arc::new(Semaphore::new(limits.max_connections.max(1)));
+    let per_ip = Arc::new(PerIpLimiter::new(limits.max_connections_per_ip));
     let mut shutdown_rx = shutdown.subscribe();
     let mut tasks: JoinSet<()> = JoinSet::new();
 
@@ -233,9 +326,29 @@ where
             }
             accepted = listener.accept() => match accepted {
                 Ok((stream, peer)) => {
+                    // 安全审计 M-2：先按来源 IP 限流（超限回 421 4.7.0 后关闭）。
+                    // 计数凭证随连接 task 生命周期释放（含握手失败/panic/abort）。
+                    let ip_permit = match peer {
+                        Some(addr) => match per_ip.try_acquire(addr.ip()) {
+                            Some(permit) => Some(permit),
+                            None => {
+                                stats.rejected_per_ip.fetch_add(1, Ordering::Relaxed);
+                                tracing::warn!(
+                                    peer = ?peer,
+                                    limit = per_ip.limit(),
+                                    "SMTP 单 IP 连接数达到上限，回 421 4.7.0 后关闭"
+                                );
+                                reject_connection_with(stream, SmtpError::TooManyConnections)
+                                    .await;
+                                continue;
+                            }
+                        },
+                        None => None,
+                    };
                     let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
                         stats.rejected_over_limit.fetch_add(1, Ordering::Relaxed);
                         tracing::warn!(peer = ?peer, "SMTP 连接数已达上限，回 421 后关闭");
+                        drop(ip_permit);
                         reject_connection(stream).await;
                         continue;
                     };
@@ -247,6 +360,7 @@ where
                     let shutdown_rx = shutdown.subscribe();
                     tasks.spawn(async move {
                         let _permit = permit;
+                        let _ip_permit = ip_permit;
                         let (handler, tls) = factory();
                         match serve_connection(stream, peer, config, handler, tls, Some(shutdown_rx)).await {
                             Ok(outcome) => {
@@ -304,13 +418,19 @@ where
 }
 
 /// 超限连接的礼貌拒绝：尽力写出 `421 4.3.0`（smtp-core §11.1）。
-async fn reject_connection<S>(mut stream: S)
+async fn reject_connection<S>(stream: S)
 where
     S: AsyncWrite + Unpin,
 {
-    let _ = stream
-        .write_all(&SmtpError::ServiceUnavailable.reply().as_bytes())
-        .await;
+    reject_connection_with(stream, SmtpError::ServiceUnavailable).await;
+}
+
+/// 用指定错误应答拒绝连接（`421`）后干净关闭。
+async fn reject_connection_with<S>(mut stream: S, error: SmtpError)
+where
+    S: AsyncWrite + Unpin,
+{
+    let _ = stream.write_all(&error.reply().as_bytes()).await;
     let _ = stream.shutdown().await;
 }
 

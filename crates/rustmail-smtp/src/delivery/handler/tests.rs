@@ -397,3 +397,104 @@ async fn smtp_auth_success_logs_peer_and_session() {
     assert_eq!(success["fields"]["peer"], "203.0.113.8");
     assert_eq!(success["fields"]["session"], session);
 }
+
+// ---------------------------------------------------------------------------
+// M-9：认证提交 From 校验的日志事件字段
+// ---------------------------------------------------------------------------
+
+/// 仅有 `alice` 的账号后端：用于让 `verify_submission_from` 的账号归属判定走到
+/// “本域非本账号”分支（`ceo@example.com` 查无此人）。
+struct AliceOnlyUsers;
+impl UserLookup for AliceOnlyUsers {
+    fn lookup(&self, local_part: &str) -> Result<Option<UserRecord>, LookupError> {
+        Ok((local_part.eq_ignore_ascii_case("alice")).then(|| UserRecord::new("alice")))
+    }
+}
+
+/// 只构造 `verify_submission_from` 需要的最小事务（它只读 `id`；不触碰 spool/收件人）。
+fn log_test_transaction(id: &str) -> Transaction {
+    Transaction {
+        id: id.to_string(),
+        reverse_path: None,
+        targets: Vec::new(),
+        declared_size: None,
+        smtputf8: false,
+        return_path: String::new(),
+        spf: None,
+        header_probe: Default::default(),
+        spool: None,
+        spool_charged: 0,
+        with: "ESMTP",
+        proto: "ESMTP",
+        bytes: 0,
+    }
+}
+
+#[tokio::test]
+async fn submission_from_denied_and_invalid_log_events_and_fields() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let config = DeliveryConfig::new(
+        "mail.example.test",
+        ["example.com"],
+        dir.path().join("mail"),
+        dir.path().join("spool"),
+    );
+    let service = Arc::new(
+        DeliveryService::open(config, Arc::new(AliceOnlyUsers), Arc::new(RejectAuth))
+            .expect("服务初始化"),
+    );
+    let tx = log_test_transaction("m9-log-id");
+    let peer: SocketAddr = "203.0.113.7:54321".parse().unwrap();
+    let mut ctx = ctx_with_peer(peer);
+    ctx.authenticated = Some(AuthIdentity {
+        authcid: "alice".into(),
+        authzid: None,
+    });
+
+    // 大小写混合的 From 域：日志里必须是规范化后的小写地址。
+    let denied_path = dir.path().join("denied.eml");
+    std::fs::write(
+        &denied_path,
+        "From: CEO@Example.COM\r\nSubject: deny\r\n\r\nbody\r\n",
+    )
+    .unwrap();
+    let invalid_path = dir.path().join("invalid.eml");
+    std::fs::write(
+        &invalid_path,
+        "From: Not An Address\r\nSubject: invalid\r\n\r\nbody\r\n",
+    )
+    .unwrap();
+
+    let (buffer, guard) = install_json_capture();
+    let denied = service
+        .verify_submission_from(&ctx, &tx, &denied_path)
+        .await;
+    let invalid = service
+        .verify_submission_from(&ctx, &tx, &invalid_path)
+        .await;
+    drop(guard);
+
+    assert_eq!(denied, Err(SmtpError::FromNotPermitted));
+    assert_eq!(invalid, Err(SmtpError::FromHeaderInvalid));
+
+    let events = parse_events(&raw_log(&buffer));
+    let denied = find_event(&events, "提交端口拒绝非本账号 From 头（550 5.7.1）");
+    assert_eq!(denied["fields"]["event"], "submission_from_denied");
+    assert_eq!(denied["fields"]["authcid"], "alice");
+    assert_eq!(denied["fields"]["from"], "ceo@example.com");
+    assert_eq!(
+        denied["fields"]["peer"], "203.0.113.7",
+        "peer 必须是客户端 IP（与 AUTH 日志一致，不带端口）"
+    );
+    assert_eq!(denied["fields"]["id"], "m9-log-id");
+
+    let invalid = find_event(
+        &events,
+        "提交端口 From 头缺失、重复或格式非法，拒绝（550 5.6.0）",
+    );
+    assert_eq!(invalid["fields"]["event"], "submission_from_invalid");
+    assert_eq!(invalid["fields"]["authcid"], "alice");
+    assert_eq!(invalid["fields"]["peer"], "203.0.113.7");
+    assert_eq!(invalid["fields"]["reason"], "malformed_address");
+    assert_eq!(invalid["fields"]["id"], "m9-log-id");
+}

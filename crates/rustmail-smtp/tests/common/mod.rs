@@ -106,6 +106,10 @@ pub struct FixtureOptions {
     pub notify: Option<NotifyConfig>,
     /// 可选自有域名（BYOD）路由；`None` = 与接入前行为一致（非本地域一律中继判定）。
     pub domains: Option<Arc<dyn DomainLookup>>,
+    /// spool 磁盘上限覆盖（字节）；`None` = 默认 2 GiB（安全审计 M-8 测试用）。
+    pub max_spool_bytes: Option<u64>,
+    /// RCPT 探测限速覆盖（阈值, 窗口秒数）；`None` = 默认 10 / 300 s（安全审计 M-3 测试用）。
+    pub rcpt_probe: Option<(u32, u64)>,
 }
 
 /// 测试用过滤器装配：规则源（默认 `StaticRules`）与运行配置。
@@ -147,12 +151,33 @@ impl Default for FixtureOptions {
             filters: None,
             notify: None,
             domains: None,
+            max_spool_bytes: None,
+            rcpt_probe: None,
         }
     }
 }
 
 impl Fixture {
     pub fn new(options: FixtureOptions, users: Arc<MemoryUsers>) -> Self {
+        Self::build(options, Arc::clone(&users), users)
+    }
+
+    /// 用自定义 [`UserLookup`] 构造夹具（别名 / 附加登录名解析测试用）。
+    ///
+    /// `users` 字段保留一个空的内存表（仅兼容既有字段；投递服务使用 `lookup`）。
+    pub fn with_lookup(options: FixtureOptions, lookup: Arc<dyn UserLookup>) -> Self {
+        Self::build(
+            options,
+            Arc::new(MemoryUsers::new(std::iter::empty::<UserRecord>())),
+            lookup,
+        )
+    }
+
+    fn build(
+        options: FixtureOptions,
+        users: Arc<MemoryUsers>,
+        lookup: Arc<dyn UserLookup>,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store_options = StoreOptions {
             quota_limit: options.quota_limit,
@@ -169,9 +194,16 @@ impl Fixture {
         .with_store_options(store_options)
         .with_max_message_size(options.max_message_size)
         .with_relay_authenticated(options.relay_authenticated);
+        let mut config = config;
+        if let Some(bytes) = options.max_spool_bytes {
+            config = config.with_max_spool_bytes(bytes);
+        }
+        if let Some((threshold, window_secs)) = options.rcpt_probe {
+            config = config.with_rcpt_probe(threshold, window_secs);
+        }
         let mut service = DeliveryService::open(
             config,
-            Arc::clone(&users) as Arc<dyn UserLookup>,
+            lookup,
             Arc::new(MemoryAuth::new([("alice", "secret"), ("bob", "hunter2")])),
         )
         .expect("投递服务初始化");

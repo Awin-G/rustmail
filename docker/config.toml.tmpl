@@ -1,0 +1,113 @@
+# rustmail 容器配置模板（由 /usr/local/bin/rustmail-entrypoint init 渲染到 /etc/rustmail/config.toml）
+#
+# 占位符由 entrypoint 渲染时替换：hostname、domains、admin_account 与每域 DKIM 密钥块。
+# 字段语义与默认值见 docs/deployment/configuration.md；容器部署说明见 docs/deployment/docker.md。
+#
+# 手工修改 /etc/rustmail/config.toml 后执行 `docker compose restart rustmail` 生效；
+# 不要修改本模板（它在镜像里，重建镜像会覆盖）。
+
+[server]
+hostname = "@@HOSTNAME@@"
+# 同一账号在这些域下都可寻址；默认包含主域与 mail.<主域>（主机名/MX 目标）
+domains = [@@DOMAINS@@]
+data_dir = "/var/lib/rustmail"
+maildir_base = "/var/mail"
+spool_dir = "/var/spool/rustmail"
+
+[listen]
+smtp = "0.0.0.0:25"
+submission = "0.0.0.0:587"
+submissions = "0.0.0.0:465"
+imaps = "0.0.0.0:993"
+pop3s = "0.0.0.0:995"
+# 管理 API 只允许回环（安全设计 §1）；容器内由 panel（nginx sidecar）反代，不要改这里
+admin = "127.0.0.1:8443"
+
+[tls]
+cert = "/etc/rustmail/tls/fullchain.pem"
+key = "/etc/rustmail/tls/privkey.pem"
+
+[limits]
+max_message_size = 52428800      # 50 MiB
+max_recipients = 100
+max_connections = 2048
+idle_timeout_secs = 1800
+read_timeout_secs = 300
+per_connection_memory_kib = 256
+# 外置字面量（APPEND 大邮件）全局磁盘预算（MiB，1..=65536）
+spill_budget_mib = 512
+
+[memory]
+# 容器内应用层内存保护（与 systemd 部署的默认值一致；硬上限不得超过 150）
+soft_limit_mib = 100
+hard_limit_mib = 140
+
+[storage]
+index_flush_interval_ms = 1000
+uidvalidity_keep_days = 30
+quota_default_mib = 1024
+# 落盘策略：always（每封两次 fsync，默认）或 batched（并发 APPEND 组提交）
+fsync_policy = "always"
+fsync_max_batch = 128
+fsync_max_delay_ms = 5
+
+[queue]
+retry_intervals_secs = [30, 1800, 3600]
+max_queue_items = 100000
+max_bounce_depth = 1
+delayed_notify_after_secs = 1800
+delayed_notify_max_per_message = 1
+
+[auth]
+argon2_memory_kib = 19456
+argon2_iterations = 2
+argon2_parallelism = 1
+legacy_bcrypt = true
+password_history_len = 10
+max_failed_attempts = 20
+lockout_secs = 900
+max_login_names = 2
+
+[notify]
+# 入站拒收通知：被拒邮件在收件人 INBOX 留一封 postmaster@<hostname> 的纯文本通知
+enabled = true
+max_per_hour = 10
+cooldown_secs = 60
+notify_admin = false
+notify_temp_failures = false
+# 兜底收件账号（local-part）；默认指向首次初始化创建的管理员账号
+admin_account = "@@ADMIN_ACCOUNT@@"
+
+[mailauth]
+# 入站 SPF/DKIM/DMARC 校验 + 出站 DKIM 签名。
+# init 会为每个域生成 RSA-2048 私钥（/etc/rustmail/dkim/<domain>.<selector>.pem，0600）
+# 并在下方追加 [[mailauth.dkim_keys]]；公钥打印在 init 的 DNS 清单里。
+enabled = true
+spf_enforce = true
+dmarc_enforce = false
+dkim_verify = true
+max_verify_bytes = 26214400
+dns_timeout_ms = 2000
+
+@@DKIM_KEYS@@
+
+[filters]
+enabled = true
+max_body_scan_bytes = 1048576
+timeout_ms = 50
+max_cached_users = 16
+max_rules = 128
+max_regex_programs = 32
+
+# 自带域名（BYOD，docs/architecture/byod.md）。默认关闭；打开前确认 25 入站可达。
+[byod]
+enabled = false
+max_domains_per_user = 1
+verify_txt_prefix = "_rustmail-verify"
+
+# 可选：MTA-STS（默认关闭）。打开前确认证书 SAN 含 mta-sts.<域>、DNS 已配置且 nginx 已发布策略：
+# [mta_sts]
+# enabled = true
+# mode = "testing"
+# max_age = 86400
+# mx = ["mail.example.com"]
