@@ -610,10 +610,14 @@ fn limits_02_rejects_bad_spool_limit() {
 
 // ---- 部署模板与 0.2 安全收口配置保持一致（安全审计 M-2/M-3/M-8）----
 
-fn deploy_config(tag: &str) -> String {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+fn deploy_config_path(tag: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../deploy")
-        .join(tag);
+        .join(tag)
+}
+
+fn deploy_config(tag: &str) -> String {
+    let path = deploy_config_path(tag);
     std::fs::read_to_string(&path)
         .unwrap_or_else(|err| panic!("读取 {} 失败: {err}", path.display()))
 }
@@ -640,6 +644,11 @@ fn deploy_config_templates_carry_02_security_limits() {
             ],
         ),
     ] {
+        // 公开仓库的发布树不包含 deploy/production/（生产模板只存在于私有仓库），
+        // 公开 CI 里跳过该模板的一致性检查；私有仓库中文件存在时照常校验。
+        if tag.starts_with("production/") && !deploy_config_path(tag).exists() {
+            continue;
+        }
         let text = deploy_config(tag);
         for (key, value) in defaults {
             let expected = format!("{key} = {value}");
