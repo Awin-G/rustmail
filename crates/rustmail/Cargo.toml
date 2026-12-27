@@ -13,7 +13,7 @@ anyhow = "1.0.105"
 arc-swap = "1.9.5"
 async-trait = "0.1.92"
 axum = "0.8.9"
-mimalloc = "0.1.52"
+mimalloc = "3.7.3"
 rustls = "0.23.46"
 rustls-pki-types = { version = "1.16.0", features = ["std"] }
 rustmail-admin = { workspace = true }
